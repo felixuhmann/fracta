@@ -68,7 +68,11 @@ function memory() {
     }
   }
 }
-function setup(respond: (job: Job) => Outcome = answer, delay = 1, timeout?: number) {
+function setup(
+  respond: (job: Job) => Outcome = answer,
+  delay: number | ((job: Job) => number) = 1,
+  timeout?: number
+) {
   const jobs: Job[] = []
   const published: Publication[] = []
   const store = memory()
@@ -77,7 +81,7 @@ function setup(respond: (job: Job) => Outcome = answer, delay = 1, timeout?: num
     async open(job, { running }) {
       return queue.submit(running, async (signal) => {
         jobs.push(job)
-        await sleep(delay, undefined, { signal })
+        await sleep(typeof delay === 'number' ? delay : delay(job), undefined, { signal })
         return respond(job)
       })
     },
@@ -180,6 +184,36 @@ test('a ready root uses a fresh worker and exposes only a verified, owned result
   assert.throws(() => reply('worker', '{}'))
   assert.throws(() => reply('grader', '{'))
   assert.throws(() => reply('grader', ' '.repeat(32769)))
+})
+test('a short deliverable still needs a plan for independent work or an exceeded limit', async () => {
+  const grade = {
+    decision: 'ready',
+    evidence: 'One short memo.',
+    workstreams: ['Estimate demand'],
+    estimatedBytes: 64,
+    estimatedSeconds: 30
+  }
+  for (const [assessment, reason] of [
+    [{ workstreams: ['Estimate demand', 'Audit capacity'] }, /Estimate demand.*Audit capacity/],
+    [{ estimatedSeconds: 31 }, /31.*30/],
+    [{ estimatedBytes: 65 }, /65.*64/]
+  ] as const) {
+    const { c, jobs } = setup((job) =>
+      job.role === 'grader' && job.task.id === 'root' ? completed({ ...grade, ...assessment }) : memo(job)
+    )
+    const { id } = await c.create(owner, {
+      goal: 'Forecast demand and audit capacity. Summarize the findings in a short memo.',
+      limits: { turnSeconds: 30, maxBytes: 64 }
+    })
+    const done = await until(c, id, 'completed')
+    assert.deepEqual(
+      jobs.slice(0, 3).map((job) => job.role),
+      ['grader', 'planner', 'reviewer']
+    )
+    assert.match(jobs[1].evidence!, reason)
+    assert.ok(transcript(done).some((t) => t.role === 'orchestrator' && reason.test(t.text)))
+    assert.equal(done.nodes.length, 3)
+  }
 })
 test('reject incompatible schemas before descent and bind verified bytes only', async () => {
   const { c, jobs, published, store } = setup((job) => {
@@ -442,6 +476,26 @@ test('a running timeout stops the session and pauses without retry', async () =>
   assert.match(paused.reason!, /running timed out/)
   await sleep(70)
   assert.equal(c.get(owner, id).starts, 1)
+})
+test('explicit resume regrades a timed-out worker with the old deadline and new limits', async () => {
+  const { c, jobs } = setup(
+    (job) => (job.revision === 1 && job.task.id === 'root' ? answer(job) : memo(job)),
+    (job) => (job.task.id === 'root' && job.role === 'worker' && job.revision === 1 ? 1000 : 1),
+    100
+  )
+  const { id } = await c.create(owner, prompt)
+  const paused = await until(c, id, 'paused')
+  assert.deepEqual(
+    jobs.map((job) => job.role),
+    ['grader', 'worker']
+  )
+  await c.resume(owner, id, { revision: paused.revision, limits: { turnSeconds: 450 } })
+  const done = await until(c, id, 'completed')
+  assert.equal(jobs[2].role, 'grader')
+  assert.match(jobs[2].feedback!, /timed out.*300/)
+  assert.equal(jobs[2].turnSeconds, 450)
+  assert.equal(jobs[3].role, 'planner')
+  assert.equal(done.nodes.length, 3)
 })
 test('raising one limit reuses the proposed plan and preserves other limits', async () => {
   const { c, jobs } = setup(memo)
