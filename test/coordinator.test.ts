@@ -114,7 +114,7 @@ test('the live event cursor replays the same node turns as the snapshot', async 
             await emit({ type: 'queued', index: 0 })
             await emit({ type: 'started', index: 1, turnId: 'private-turn' })
             if (job.role === 'worker') {
-              await emit({ type: 'tool', index: 2 })
+              await emit({ type: 'tool', index: 2, actions: ['search the web'] })
               await emit({ type: 'tool', index: 2 })
               toolDuringTurn = live.at(-1)?.trace?.kind === 'tool'
             }
@@ -154,6 +154,7 @@ test('the live event cursor replays the same node turns as the snapshot', async 
   )
   const traces = transcript(done)
   assert.match(traces[1].text, /ready.*One short document/i)
+  assert.match(traces[3].text, /search the web/)
   assert.match(traces[4].text, /Wrote answer.md/)
   assert.match(traces[6].text, /approved the answer/i)
   assert.match(traces[7].text, /verified.*answer.md/i)

@@ -12,6 +12,7 @@ import {
   type Outcome,
   type Publication,
   type Session,
+  type ToolAction,
   type TurnEvent
 } from './contracts.ts'
 
@@ -22,6 +23,16 @@ const eventEnvelope = z.object({
   type: z.string(),
   data: z.unknown()
 })
+const toolCalls = z.object({ calls: z.array(z.object({ toolName: z.string() })) })
+const toolActions = new Map<string, ToolAction>([
+  ['websearch', 'search the web'],
+  ['webfetch', 'open a web page'],
+  ['ls', 'list files'],
+  ['read', 'read a file'],
+  ['write', 'write a file'],
+  ['edit', 'edit a file'],
+  ['strreplace', 'edit a file']
+])
 const completion = z.object({
   result: z.string().optional(),
   usage: z.object({ inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional()
@@ -92,7 +103,13 @@ async function follow(
         }
         if (type === 'actions.requested') {
           usedTool = true
-          await emit({ type: 'tool', index, turnId })
+          const batch = toolCalls.safeParse(data)
+          const actions = new Set<ToolAction>()
+          for (const call of batch.data?.calls ?? []) {
+            const action = toolActions.get(call.toolName.toLowerCase())
+            if (action) actions.add(action)
+          }
+          await emit({ type: 'tool', index, turnId, ...(actions.size && { actions: [...actions] }) })
         } else if (type === 'turn.queued' || type === 'turn.started') {
           await emit({ type: type === 'turn.queued' ? 'queued' : 'started', index, turnId })
         }

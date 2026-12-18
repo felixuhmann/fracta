@@ -80,7 +80,11 @@ export type Job = {
   maxBytes: number
 }
 export type Usage = { tokens: number; cost: number | null }
-export type TurnEvent = { index: number; type: 'queued' | 'started' | 'tool'; turnId?: string }
+export type ToolAction =
+  'search the web' | 'open a web page' | 'list files' | 'read a file' | 'write a file' | 'edit a file'
+export type TurnEvent = { index: number; turnId?: string } & (
+  { type: 'queued' | 'started' } | { type: 'tool'; actions?: ToolAction[] }
+)
 export type Outcome = {
   status: 'completed' | 'failed' | 'cancelled'
   text: string

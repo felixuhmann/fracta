@@ -397,7 +397,10 @@ export class Coordinator {
         if (a.revoked) return
         if (e.type === 'tool') {
           a.tool = true
-          log(run, a.job.task.id + ' · tool activity', trace(a.job, a.job.role, 'tool', 'Requested a tool.'))
+          const activity = e.actions?.length
+            ? 'Asked to ' + new Intl.ListFormat('en').format(e.actions) + '.'
+            : 'Requested a tool.'
+          log(run, a.job.task.id + ' · tool activity', trace(a.job, a.job.role, 'tool', activity))
         } else {
           const started = e.type === 'started' && a.phase !== 'running'
           if (started) {
