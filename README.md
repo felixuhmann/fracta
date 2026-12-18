@@ -26,7 +26,11 @@ To skip step 3, put `XAI_API_KEY=xai-…` in `.env` and restart the server. It c
 
 ## Explore the workspace
 
-Fracta opens a preview of **Mission control**. You can explore the example before you start a run. Select **Edit input** to change the data or import a CSV. On small screens, open the menu to switch examples.
+After signing in, select **New run** and **Load house demo**. The simulated build at 14 Pear Tree Lane has a coordinator, 12 phase leads and 108 workers. Search for `air-test` to see a failed blower test, a gasket repair and the retest. Use **Replay run** to step through the project or change playback speed. No model connection is required.
+
+Select **Export trace** on a run to save the recording so far. The JSON includes the goal, public task details, transcripts, usage, output metadata and playback history. Check the text before sharing. The export omits the private attempt ledger, provider payloads and file contents.
+
+Select **New run** and **Import trace** to open a Fracta v1 JSON file up to 16 MiB, including the [house demo](examples/house-build.json). Imported traces are read-only and stay in the current tab. Reopen the file after a refresh. Importing never sends work to a model or adds a run to server history.
 
 - **Graph** shows how tasks split. Drag the canvas to pan, use the zoom controls, or expand the graph. Select **Fit tree** to recenter. **Replay animation** repeats the entrance without starting any work. Fracta honors your device's reduced motion setting.
 - **Database** lists the same tasks. Search the table, select a column heading to sort, filter by status, or group by parent or status. Expand a group to see its tasks. These controls only change the view.
@@ -55,15 +59,6 @@ Open **Run guardrails** before you start or when you resume. The defaults limit 
 | Spend | Off | Pause new attempts once reported cost reaches the USD threshold or cost is unknown. Already admitted turns can still incur charges. |
 
 A start counts one attempt, regardless of token usage. The spending threshold cannot guarantee a final bill. Check your provider's billing page for actual charges.
-
-## Try the examples without a key
-
-With `npm start`, both examples use scripted model replies and a local queue. The Grok Agent SDK serves the channel, stores run state, and publishes artifacts. These examples make no model requests, even when you connect a key.
-
-- **Mission control** builds an offline dashboard. Inspect the event timeline to see a milliseconds mismatch get corrected. Download `index.html` and open it offline. Change the reading at 20 seconds to 80 °C and run again. The heat alert disappears.
-- **Maximum** finds the largest value in a list. Clear the numbers, start a run, then supply numbers to resume.
-
-The flight log must start with `seconds,altitude_m,temp_c` and contain finite numeric rows in strictly increasing time order. The first alert uses a strict threshold above 80 °C. Fracta checks the finished chart against the original log. Each file has a 128 KiB ceiling. A large CSV can produce a larger JSON or HTML file that fails verification.
 
 ## Return to a run
 

@@ -5,20 +5,21 @@ import { useState, useEffect } from 'react'
 import ky from 'ky'
 import { Pause, Play, RotateCcw, StepBack, StepForward } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import type { Frame } from '../src/trace'
 import type { Snapshot } from './use-run'
 
-type Frame = { time: number; snapshot: Omit<Snapshot, 'events'> }
-export function useReplay(current: Snapshot | null) {
+export function useReplay(current: Snapshot | null, local?: Frame[]) {
   const [index, setIndex] = useState<number | null>(null)
   const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useState(local && local.length > 200 ? 5 : 1)
   const active = index !== null
-  const { data: frames = [], error } = useQuery({
+  const { data: remote = [], error } = useQuery({
     queryKey: ['replay', current?.id, current?.revision],
-    enabled: active && !!current,
+    enabled: active && !!current && !local,
     queryFn: ({ signal }) => ky.get('/runs/' + current!.id + '/replay', { signal, retry: 0 }).json<Frame[]>(),
     staleTime: Infinity
   })
+  const frames = local ?? remote
   const frame = frames[index ?? -1]
   const next = frames[(index ?? -1) + 1]
   useEffect(() => {
@@ -50,7 +51,7 @@ export function useReplay(current: Snapshot | null) {
     </Button>
   ) : (
     <section className="playback" aria-label="Replay controls">
-      {error ? (
+      {!local && error ? (
         <p role="alert">Could not load playback.</p>
       ) : !frame ? (
         <p>Loading recording…</p>
@@ -68,6 +69,7 @@ export function useReplay(current: Snapshot | null) {
           <Button
             size="icon"
             variant="ghost"
+            disabled={frames.length === 1}
             aria-label={playing ? 'Pause playback' : 'Play recording'}
             onClick={() => {
               if (!next) setIndex(0)
@@ -89,7 +91,8 @@ export function useReplay(current: Snapshot | null) {
             className="flex-1"
             aria-label="Recording position"
             min={0}
-            max={frames.length - 1}
+            max={Math.max(1, frames.length - 1)}
+            disabled={frames.length === 1}
             value={[index]}
             onValueChange={([value]) => seek(value)}
           />
@@ -110,6 +113,11 @@ export function useReplay(current: Snapshot | null) {
       <Button variant="outline" size="sm" onClick={() => seek(null)}>
         Exit replay
       </Button>
+      {frame && local && (
+        <p className="hint basis-full truncate px-2" title={run?.events.at(-1)?.message}>
+          {run?.events.at(-1)?.message}
+        </p>
+      )}
     </section>
   )
   return { run, active, controls }

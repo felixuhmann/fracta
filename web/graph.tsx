@@ -148,7 +148,9 @@ export function Graph({ tasks, inspect }: ViewProps) {
               if (!a || !b) return null
               const y1 = a.y + (height / 2) * a.scale,
                 y2 = b.y - (height / 2) * b.scale
-              const d = edge({ source: [a.x, y1], target: [b.x, y2] })!
+              const d = positions.get(id)?.stacked
+                ? `M${a.x},${y1}v12H${b.x - (width / 2 + 17) * b.scale}V${b.y}H${b.x - (width / 2) * b.scale}`
+                : edge({ source: [a.x, y1], target: [b.x, y2] })!
               return (
                 <g key={id} opacity={b.opacity}>
                   <path d={d} fill="none" stroke="var(--edge)" strokeWidth="1.6" />
@@ -183,7 +185,7 @@ export function Graph({ tasks, inspect }: ViewProps) {
                 }}
                 key={task.id}
                 className="task"
-                data-child={!!task.parentId}
+                data-child={!!task.parentId && !positions.get(task.id)?.stacked}
                 data-branch={parents.has(task.id)}
                 style={{
                   width,
