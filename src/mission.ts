@@ -18,7 +18,14 @@ export const createBody = z.strictObject({
   goal:z.string().trim().min(1).max(600), ...sources, limits:limits.prefault({})
 })
 export const resumeBody = z.strictObject({
-  revision:z.int().positive(), ...sources, limits:limits.partial().optional(),
+  revision:z.int().positive(), ...sources, limits:z.strictObject({
+    starts:limits.shape.starts.removeDefault().optional(),
+    nodes:limits.shape.nodes.removeDefault().optional(),
+    depth:limits.shape.depth.removeDefault().optional(),
+    revisions:limits.shape.revisions.removeDefault().optional(),
+    maxBytes:limits.shape.maxBytes.removeDefault().optional(),
+    spending:limits.shape.spending.removeDefault().optional()
+  }).optional(),
   resolution:z.string().trim().min(1).max(600).optional(),
   affected:z.array(z.string()).min(2).max(12).optional()
 })

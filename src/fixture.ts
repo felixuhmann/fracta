@@ -83,6 +83,10 @@ export class FixtureDriver implements Driver {
     else {this.pending.push(start);emit('queued')}
     return session
   }
-  async recover(_job:Job,id?:string) {return id ? this.sessions.get(id)??null : null}
+  async recover(job:Job,id?:string):Promise<Session> {
+    const existing=id&&this.sessions.get(id)
+    if(existing) return existing
+    return {id:id??job.title,stop:async()=>{},wait:async()=>this.respond(job)}
+  }
   async publish() {}
 }
