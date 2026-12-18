@@ -1,3 +1,4 @@
+import { defaults as defaultLimits } from './defaults.ts'
 import { z } from 'zod'
 import { bytesLimit, type Contract, type Files } from './contracts.ts'
 import { fixture, parseCsv } from './delivery.ts'
@@ -15,19 +16,7 @@ const ranges = z.strictObject({
   queueSeconds: z.int().min(1).max(1800),
   turnSeconds: z.int().min(1).max(1800)
 })
-export const defaults: z.infer<typeof ranges> = {
-  starts: 40,
-  nodes: 12,
-  depth: 3,
-  revisions: 1,
-  retries: 1,
-  maxBytes: bytesLimit,
-  spending: null,
-  running: 2,
-  outstanding: 4,
-  queueSeconds: 90,
-  turnSeconds: 90
-}
+export const defaults: z.infer<typeof ranges> = defaultLimits
 export const limits = ranges.partial().transform((values) => ({ ...defaults, ...values }))
 const sources = {
   csv: z.string().max(bytesLimit).optional(),

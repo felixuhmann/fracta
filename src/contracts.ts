@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
-export const bytesLimit = 128 * 1024
+import { bytesLimit } from './defaults.ts'
+export { bytesLimit }
 export const filenames = [
   'flight.csv',
   'fixture.json',
