@@ -30,7 +30,11 @@ export async function host(
   await mkdir(stateRoot, { recursive: true, mode: 0o700 })
   const project = await loadProject('./agent', { strict: true })
   const info = project.info
-  if (agent.local?.sandbox !== true || agent.tools?.join(',') !== 'read,edit,ls' || agent.local.workspaceDir)
+  if (
+    agent.local?.sandbox !== true ||
+    agent.tools?.join(',') !== 'read,edit,ls,webSearch,webFetch' ||
+    agent.local.workspaceDir
+  )
     throw Error('Expected isolated session file tools')
   if (
     [info.connections, info.skills, info.subagents, info.tools, info.hooks, info.extensions].some(

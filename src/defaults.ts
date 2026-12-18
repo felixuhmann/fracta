@@ -10,5 +10,5 @@ export const defaults = {
   running: 2,
   outstanding: 4,
   queueSeconds: 90,
-  turnSeconds: 90
+  turnSeconds: 300
 }

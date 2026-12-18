@@ -18,7 +18,7 @@ npm start
 3. Get an API key from the [xAI console](https://console.x.ai/). Open **Connect Grok** in the header and enter your **xAI API key**. Select **Connect Grok** in the dialog. Select a text model available to your account.
 4. Check **Run guardrails**, then select **Start run**. Each model request can incur charges. A simple answer normally takes three requests for grading, writing, and review.
 5. Select a task to inspect its decision and files. If Fracta asks a question, enter your answer in **Resolution** and resume.
-6. Preview or download `answer.md`. Fracta displays Markdown as plain text. It can return code but cannot execute it, browse the web, or act on other services.
+6. Preview or download `answer.md`. Fracta displays Markdown as plain text and draws any fenced `svg` block, such as a floor plan. It can return code but cannot execute it or act on other services. Only SDK sessions can search the web (see below).
 
 The key stays in the local server's memory for your browser session. To clear it, select **Connected**, then **Disconnect**, or stop the server. Closing a tab leaves the server running. Fracta sends your prompt, relevant reference text, clarifications, and work products to xAI over HTTPS. Keep secrets out of those inputs. The server saves run data on disk.
 
@@ -47,7 +47,7 @@ Open **Run guardrails** before you start or when you resume. The defaults limit 
 | Running | 2 | How many turns can run at once. The optional embedded SDK has a ceiling of two. |
 | Outstanding | 4 | How many open, queued, or running attempts the coordinator can admit across runs. |
 | Queue time | 90 seconds | Time allowed to open a session and wait for execution. |
-| Turn time | 90 seconds | Time allowed after execution starts. |
+| Turn time | 300 seconds | Time allowed after execution starts. Web research needs more than a plain answer. |
 | Spend | Off | Pause new attempts once reported cost reaches the USD threshold or cost is unknown. Already admitted turns can still incur charges. |
 
 A start counts one attempt, regardless of token usage. The spending threshold cannot guarantee a final bill. Check your provider's billing page for actual charges.
@@ -81,6 +81,10 @@ npm run live
 ```
 
 In this mode, examples use SDK sessions. Connecting an xAI key switches your own prompts to the selected xAI model.
+
+### Web research and drawings
+
+In SDK mode, your own prompts run on Grok Build credits when no xAI key is connected. Workers can then call the built-in `webSearch` and `webFetch` tools, for example to find contractors near a site, and must cite a URL for each fact. Graders and reviewers fail if they call a tool. Try a prompt like "Plan a 3-bedroom house on a 600 m² plot near Vienna, draw the floor plan and list five local builders who could quote for it." Each search adds tokens to that worker's session, so set **Spend** under guardrails. The xAI key path has no web tools.
 
 ## Develop the frontend
 

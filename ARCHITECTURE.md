@@ -105,7 +105,7 @@ Open **Run guardrails** before starting or resuming to change any default. The c
 | **2 running, 4 outstanding** | Count outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
 | **12 nodes, depth 3** | Root is depth zero. Count the current proposed tree including the root. Preserve replaced revisions in history. A limit never makes a task ready. |
 | **1 revision per node** | Charge a rejected split to its planner node and a failed output to its leaf. Keep stable node identities and revision counters through replans. Pause for a decision if a second correction would be needed. |
-| **90 seconds waiting, 90 seconds running** | Start the queue deadline at dispatch and the separate turn deadline at `turn.started`. On expiry, stop the attempt and report the phase that timed out. |
+| **90 seconds waiting, 300 seconds running** | Start the queue deadline at dispatch and the separate turn deadline at `turn.started`. On expiry, stop the attempt and report the phase that timed out. |
 | **1 retry** | Retry a failed request or invalid role reply. Zero disables retries. |
 | **128 KiB per worker** | Limit the total output bytes from an attempt. The host also caps each file at 128 KiB. |
 | **No spending threshold** | When configured, stop new starts at the threshold or if reported cost is unknown. |

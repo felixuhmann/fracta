@@ -5,7 +5,8 @@ import { join } from 'node:path'
 export default defineAgent({
   name: 'Fracta',
   model: 'grok-4.7',
-  tools: ['read', 'edit', 'ls'],
+  // Built-in web tools bill to Grok Build credits. Graders and reviewers that call any tool fail (src/grok.ts).
+  tools: ['read', 'edit', 'ls', 'webSearch', 'webFetch'],
   local: { sandbox: true, cwd: join(homedir(), '.fracta', 'workspaces') },
   concurrency: { maxRunningTurns: 2 }
 })

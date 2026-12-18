@@ -10,7 +10,7 @@ import type {
 } from '@grok/agent-sdk'
 import { z } from 'zod'
 import { bytesLimit, responses, type Job, type TurnEvent } from '../src/contracts.ts'
-import { GrokDriver } from '../src/grok.ts'
+import { GrokDriver, message } from '../src/grok.ts'
 
 const sessionId = 's-123'
 const title = 'run.root.1.worker.1'
@@ -328,4 +328,15 @@ test('native SDK file tools round-trip an output and isolate a second workspace 
   assert.equal(read?.status, 'success')
   if (read?.status === 'success') assert.equal(read.value.content, fileText)
   assert.equal((await second.Read.execute({ path })).result?.status, 'error')
+})
+
+test('document jobs tell SDK sessions about web research and inline SVG drawings', () => {
+  const task = {
+    ...job.task,
+    outputs: [{ artifact: 'answer.md', schema: 'markdown-v1', timeUnit: 'none' }],
+    checks: ['document']
+  } as Job['task']
+  const { guide } = JSON.parse(message({ ...job, task }))
+  assert.match(guide, /webSearch and webFetch/)
+  assert.match(guide, /svg code block/)
 })

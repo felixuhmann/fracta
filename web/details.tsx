@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Status, type Output, type Task } from './tasks'
 import type { Snapshot } from './use-run'
+import { markdownWithDrawings } from './lib/markdown'
 
 function url(run: Snapshot, file: Output) {
   return '/runs/' + encodeURIComponent(run.id) + '/artifacts/' + encodeURIComponent(file.key)
@@ -50,6 +51,16 @@ export function Preview({ run, file, close }: { run: Snapshot; file: Output; clo
               srcDoc={
                 "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\">" +
                 data
+              }
+            />
+          ) : file.name.endsWith('.md') && data.includes('```svg') ? (
+            <iframe
+              title={file.name}
+              sandbox=""
+              referrerPolicy="no-referrer"
+              srcDoc={
+                '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><style>pre{white-space:pre-wrap;font:14px/1.5 system-ui}svg{max-width:100%;height:auto}</style>' +
+                markdownWithDrawings(data)
               }
             />
           ) : (
