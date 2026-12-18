@@ -8,6 +8,6 @@ perf-issue: inherit-parent
 hillclimb: inherit-parent
 judgment and prose: inherit-parent
 arena runners: inherit-parent, inherit-parent, inherit-parent
-arena cross-judge pool: inherit-parent, inherit-parent
+arena cross-judge pool: claude-opus-5-5-high
 swarm workers: inherit-parent
 interrogate reviewers: inherit-parent, inherit-parent, inherit-parent
