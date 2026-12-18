@@ -5,136 +5,116 @@ import { validateSplit } from '../src/graph.ts'
 
 type File = Contract['outputs'][number]
 function file(artifact: File['artifact']): File {
-  return { artifact, schema: artifact.split('.')[0] + '-v1', timeUnit: 's' }
+  return { artifact, schema: artifact.split('.')[0] + '-v1', timeUnit: 'none' }
 }
 function input(artifact: File['artifact'], from = 'source') {
   return { ...file(artifact), from }
 }
 function task(id: string, output: File['artifact'], ...inputs: Contract['inputs']): Contract {
-  return { id, goal: 'Build ' + id, outputs: [file(output)], inputs, checks: ['flight-schema'] }
+  return { id, goal: 'Build ' + id, outputs: [file(output)], inputs, checks: ['document'] }
 }
 
-const csv = input('flight.csv')
-const fixture = { ...input('fixture.json'), schema: 'flight-v1' }
-const root = task('root', 'index.html', csv, fixture)
-const telemetry = task('telemetry', 'flight.json', csv)
-const display = task('display', 'view.html', fixture, input('flight.json', 'telemetry'))
-const parse = task('parse', 'samples.json', csv)
-const analyze = task('analyze', 'flight.json', input('samples.json', 'parse'))
+const source = input('context.txt')
+const root = task('root', 'answer.md', source)
+const research = task('research', 'part-notes.md', source)
+const draft = task('draft', 'answer.md', input('part-notes.md', 'research'))
+const extract = task('extract', 'part-extract.md', source)
+const analyze = task('analyze', 'part-notes.md', input('part-extract.md', 'extract'))
 
-test('assembles the dashboard, then splits telemetry without changing its public producer ID', () => {
-  validateSplit(root, [display, telemetry], [])
-  assert.throws(() => validateSplit(root, [telemetry, { ...display, inputs: [fixture] }], []), /fixture/)
-  validateSplit(telemetry, [analyze, parse], [root, display])
-  const bypass = { ...display, inputs: [fixture, input('flight.json', 'analyze')] }
-  assert.throws(() => validateSplit(telemetry, [parse, analyze], [root, bypass]), /export/)
+test('nested splits keep stable ownership of exported documents', () => {
+  validateSplit(root, [draft, research], [])
+  validateSplit(research, [analyze, extract], [root, draft])
+  const bypass = { ...draft, inputs: [input('part-notes.md', 'analyze')] }
+  assert.throws(() => validateSplit(research, [extract, analyze], [root, bypass]), /export/)
 })
-
-test('a fixture-backed view checks the flight interface without waiting for flight data', () => {
-  const producer = { ...telemetry, inputs: [csv, input('view.html', 'display')] }
-  validateSplit(root, [display, producer], [])
-  for (const change of [{ timeUnit: 'ms' }, { schema: 'flight-v2' }] as const) {
-    const incompatible = { ...input('flight.json', 'telemetry'), ...change }
-    assert.throws(
-      () => validateSplit(root, [producer, { ...display, inputs: [fixture, incompatible] }], []),
-      /mismatch/
-    )
-  }
-  assert.throws(() => validateSplit(root, [telemetry, { ...display, inputs: [] }], []), /fixture/)
-})
-
 test('rejects sibling cycles, direct parent references and cycles through a consumer of a branch export', () => {
-  const cyclic = { ...parse, inputs: [input('flight.json', 'analyze')] }
-  assert.throws(() => validateSplit(telemetry, [cyclic, analyze], []), /cycle/i)
-  const self = { ...parse, inputs: [input('flight.json', 'telemetry')] }
-  assert.throws(() => validateSplit(telemetry, [self, analyze], []), /cycle/i)
-  const upstream = task('upstream', 'flight.csv', input('flight.json', 'telemetry'))
-  const feed = [input('flight.csv', 'upstream')]
-  const branch = { ...telemetry, inputs: feed }
-  const children = [{ ...parse, inputs: feed }, analyze]
+  const cyclic = { ...extract, inputs: [input('part-notes.md', 'analyze')] }
+  assert.throws(() => validateSplit(research, [cyclic, analyze], []), /cycle/i)
+  const self = { ...extract, inputs: [input('part-notes.md', 'research')] }
+  assert.throws(() => validateSplit(research, [self, analyze], []), /cycle/i)
+  const upstream = task('upstream', 'part-source.md', input('part-notes.md', 'research'))
+  const feed = [input('part-source.md', 'upstream')]
+  const branch = { ...research, inputs: feed }
+  const children = [{ ...extract, inputs: feed }, analyze]
   validateSplit(branch, children, [{ ...upstream, inputs: [] }])
   assert.throws(() => validateSplit(branch, children, []), /Unresolved producer/)
   assert.throws(() => validateSplit(branch, children, [upstream]), /cycle/i)
-  assert.throws(() => validateSplit(branch, [parse, analyze], [{ ...upstream, inputs: [] }]), /inherit/)
+  assert.throws(() => validateSplit(branch, [extract, analyze], [{ ...upstream, inputs: [] }]), /inherit/)
 })
 
 test('rejects unresolved, undeclared and incompatible inputs and exports', () => {
-  const outsider = task('outside', 'numbers.json')
-  for (const bad of [input('numbers.json', 'outside'), input('numbers.json'), input('flight.csv', 'unknown')])
+  const outsider = task('outside', 'part-outside.md')
+  for (const bad of [
+    input('part-outside.md', 'outside'),
+    input('part-outside.md'),
+    input('part-source.md', 'unknown')
+  ])
     assert.throws(
-      () => validateSplit(telemetry, [{ ...parse, inputs: [bad] }, analyze], [outsider]),
+      () => validateSplit(research, [{ ...extract, inputs: [bad] }, analyze], [outsider]),
       /inherit/
     )
   assert.throws(
-    () => validateSplit(telemetry, [{ ...parse, inputs: [{ ...csv, schema: 'unknown' }] }, analyze], []),
+    () => validateSplit(research, [{ ...extract, inputs: [{ ...source, schema: 'unknown' }] }, analyze], []),
     /mismatch/
   )
   assert.throws(
     () =>
       validateSplit(
-        telemetry,
-        [parse, { ...analyze, outputs: [{ ...file('flight.json'), timeUnit: 'ms' }] }],
+        research,
+        [extract, { ...analyze, outputs: [{ ...file('part-notes.md'), schema: 'wrong' }] }],
         []
       ),
     /mismatch/
   )
-  assert.throws(() => validateSplit(root, [parse, analyze], []), /view.html/)
+  assert.throws(() => validateSplit(root, [extract, analyze], []), /answer.md/)
   assert.throws(
-    () => validateSplit(root, [telemetry, display, task('duplicate', 'index.html')], []),
-    /assembler/
+    () => validateSplit(root, [research, draft, task('duplicate', 'answer.md')], []),
+    /Duplicate owner/
   )
 })
 
 test('rejects unsafe, duplicate, trivial and disconnected proposals', () => {
-  assert.throws(() => validateSplit(telemetry, [analyze], []))
-  assert.throws(() => validateSplit(telemetry, [parse, { ...analyze, id: '../unsafe' }], []))
+  assert.throws(() => validateSplit(research, [analyze], []))
+  assert.throws(() => validateSplit(research, [extract, { ...analyze, id: '../unsafe' }], []))
   for (const [valid, unsafe] of [
-    ['samples.json', '../samples.json'],
-    ['flight-schema', 'run-shell']
+    ['part-extract.md', '../part-extract.md'],
+    ['document', 'run-shell']
   ]) {
-    const proposal = JSON.stringify([parse, analyze]).replace(valid, unsafe)
-    assert.throws(() => validateSplit(telemetry, JSON.parse(proposal), []))
+    const proposal = JSON.stringify([extract, analyze]).replace(valid, unsafe)
+    assert.throws(() => validateSplit(research, JSON.parse(proposal), []))
   }
-  assert.throws(() => validateSplit(telemetry, [parse, { ...analyze, id: 'parse' }], []), /Duplicate task/)
+  assert.throws(() => validateSplit(research, [extract, { ...analyze, id: 'extract' }], []), /Duplicate task/)
   assert.throws(
-    () => validateSplit(telemetry, [parse, analyze], [task('parse', 'result.json')]),
+    () => validateSplit(research, [extract, analyze], [task('extract', 'part-other.md')]),
     /Duplicate task/
   )
   assert.throws(
-    () => validateSplit(telemetry, [parse, analyze, task('extra', 'samples.json')], []),
+    () => validateSplit(research, [extract, analyze, task('extra', 'part-extract.md')], []),
     /Duplicate owner/
   )
   assert.throws(
-    () => validateSplit(telemetry, [parse, analyze], [task('outside', 'samples.json')]),
+    () => validateSplit(research, [extract, analyze], [task('outside', 'part-extract.md')]),
     /Duplicate owner/
   )
   assert.throws(
-    () => validateSplit(telemetry, [{ ...parse, inputs: [csv, csv] }, analyze], []),
+    () => validateSplit(research, [{ ...extract, inputs: [source, source] }, analyze], []),
     /Duplicate input/
   )
   assert.throws(
-    () => validateSplit(telemetry, [parse, { ...analyze, goal: 'BUILD  TELEMETRY!' }], []),
+    () => validateSplit(research, [extract, { ...analyze, goal: 'BUILD  RESEARCH!' }], []),
     /restates/
   )
   assert.throws(
-    () => validateSplit(telemetry, [parse, analyze, task('unused', 'result.json')], []),
+    () => validateSplit(research, [extract, analyze, task('unused', 'part-other.md')], []),
     /unrelated/
   )
 })
 
-test('a display fixture must match even if both siblings agree on a different unit', () => {
-  for (const change of [{ timeUnit: 'ms' } as const, { schema: 'flight-v2' }]) {
-    const output = { ...file('flight.json'), ...change }
-    const viewTask = { ...display, inputs: [fixture, { ...output, from: 'telemetry' }] }
-    assert.throws(() => validateSplit(root, [{ ...telemetry, outputs: [output] }, viewTask], []), /fixture/)
-  }
-})
-
-test('a grandchild can split while its ancestor still exports flight.json', () => {
-  const peak = task('peak', 'result.json', ...analyze.inputs)
-  const alert = task('alert', 'flight.json', input('result.json', 'peak'))
-  const existing = [root, telemetry, display, parse]
+test('a grandchild can split while its ancestor still exports part-notes.md', () => {
+  const section = task('section', 'part-other.md', ...analyze.inputs)
+  const synthesis = task('synthesis', 'part-notes.md', input('part-other.md', 'section'))
+  const existing = [root, research, draft, extract]
   const before = structuredClone(existing)
-  validateSplit(analyze, [peak, alert], existing)
+  validateSplit(analyze, [section, synthesis], existing)
   assert.deepEqual(existing, before)
 })

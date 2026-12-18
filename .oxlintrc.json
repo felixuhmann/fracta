@@ -1,0 +1,42 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "jsx-a11y", "unicorn", "oxc", "import"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/await-thenable": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "jsx-a11y/alt-text": "error",
+    "jsx-a11y/anchor-is-valid": "error",
+    "jsx-a11y/aria-role": "error",
+    "import/no-duplicates": "error",
+    "no-debugger": "error",
+    "no-var": "error",
+    "prefer-const": "error",
+    "eqeqeq": ["error", "always", { "null": "ignore" }]
+  },
+  "ignorePatterns": ["dist/**", "agent/.agent-sdk/**", "agent/.agent-serve/**"],
+  "overrides": [
+    {
+      "files": ["test/**/*.test.ts"],
+      "rules": {
+        "typescript/no-floating-promises": [
+          "error",
+          { "allowForKnownSafeCalls": [{ "from": "package", "name": "test", "package": "node:test" }] }
+        ]
+      }
+    },
+    {
+      "files": ["web/**/*.tsx"],
+      "rules": {
+        "react/forbid-elements": [
+          "error",
+          { "forbid": ["button", "input", "textarea", "select", "progress", "table", "dialog", "label"] }
+        ]
+      }
+    },
+    { "files": ["web/components/ui/**/*.tsx"], "rules": { "react/forbid-elements": "off" } }
+  ]
+}

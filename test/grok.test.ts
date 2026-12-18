@@ -9,8 +9,9 @@ import type {
   TurnOutcome
 } from '@grok/agent-sdk'
 import { z } from 'zod'
-import { bytesLimit, responses, type Job, type TurnEvent } from '../src/contracts.ts'
-import { GrokDriver, message } from '../src/grok.ts'
+import { bytesLimit, responses, roleSchema, type Job, type TurnEvent } from '../src/contracts.ts'
+import { GrokDriver } from '../src/grok.ts'
+import { initialTask } from '../src/mission.ts'
 
 const sessionId = 's-123'
 const title = 'run.root.1.worker.1'
@@ -20,14 +21,8 @@ const job: Job = {
   revision: 1,
   maxBytes: 32,
   missing: [],
-  files: { 'numbers.json': '[3,7]', 'fixture.json': 'private' },
-  task: {
-    id: 'root',
-    goal: 'Find the maximum',
-    inputs: [{ from: 'source', artifact: 'numbers.json', schema: 'numbers-v1', timeUnit: 'none' }],
-    outputs: [{ artifact: 'result.json', schema: 'maximum-v1', timeUnit: 'none' }],
-    checks: ['maximum']
-  }
+  files: { 'context.txt': 'Meet on Monday.', 'part-extra.md': 'private' },
+  task: initialTask({ goal: 'Write a meeting reminder.', context: 'Meet on Monday.' })
 }
 const event = (index: number, type: string, data: unknown = {}) => ({
   sessionId,
@@ -36,7 +31,7 @@ const event = (index: number, type: string, data: unknown = {}) => ({
   type,
   data
 })
-const report = '{"report":"Wrote result.json"}'
+const report = '{"report":"Wrote answer.md"}'
 const usage = { inputTokens: 20, outputTokens: 4, cacheReadTokens: 15, cacheWriteTokens: 0 }
 const finished = event(4, 'turn.completed', { result: report, usage })
 const listing = { sessionId, title, channelId: 'fracta', turnCount: 1, running: false }
@@ -52,8 +47,8 @@ function setup(t: TestContext) {
     sends: [] as { message: string; options?: SendMessageOptions }[],
     tags: [] as ArtifactTagInput[],
     calls: [] as unknown[],
-    read: { status: 'success', value: { content: '{"maximum":7}', fileSize: 13 } } as unknown,
-    files: [{ name: 'result.json' }],
+    read: { status: 'success', value: { content: 'See you Monday!', fileSize: 15 } } as unknown,
+    files: [{ name: 'answer.md' }],
     tool: {} as Partial<ToolCallOutcome>,
     requests: [] as string[],
     sessions: [listing],
@@ -127,10 +122,11 @@ test('fresh worker uses declared inputs, relays ordered progress and reads only 
   const { driver, state } = setup(t)
   const session = await driver.open(job)
   const [{ message, options }] = state.sends
-  assert.deepEqual(options, { title, workspaceFiles: { 'numbers.json': '[3,7]' } })
-  const { role, files, ...details } = job
+  assert.deepEqual(options, { title, workspaceFiles: { 'context.txt': 'Meet on Monday.' } })
+  const { role, files: _files, ...details } = job
   const { guide, ...request } = JSON.parse(message)
-  assert.match(guide, /numbers.json/)
+  assert.match(guide, /webSearch and webFetch/)
+  assert.match(guide, /svg code block/)
   assert.deepEqual(request, { role, replySchema: z.toJSONSchema(responses.worker), job: details })
   state.events = [
     event(0, 'turn.queued'),
@@ -152,14 +148,24 @@ test('fresh worker uses declared inputs, relays ordered progress and reads only 
   assert.deepEqual(result, {
     status: 'completed',
     text: report,
-    files: { 'result.json': '{"maximum":7}' },
+    files: { 'answer.md': 'See you Monday!' },
     usage: { tokens: 24, cost: 0.012 }
   })
   assert.equal(state.cancelled, true)
   assert.deepEqual(state.calls, [
     { toolName: 'LS', input: { path: '.' }, options: { sessionId } },
-    { toolName: 'Read', input: { path: 'result.json' }, options: { sessionId } }
+    { toolName: 'Read', input: { path: 'answer.md' }, options: { sessionId } }
   ])
+})
+
+test('a prompt without context starts a worker with an empty workspace', async (t) => {
+  const { driver, state } = setup(t)
+  const task = initialTask({ goal: 'Write a short greeting.' })
+  await driver.open({ ...job, task })
+  const [{ message, options }] = state.sends
+  assert.deepEqual(options?.workspaceFiles, {})
+  assert.equal(JSON.parse(message).job.task.goal, task.goal)
+  assert.doesNotMatch(message, /Meet on Monday|private/)
 })
 
 test('decision roles have empty workspaces and fail on model tool use without dropping usage', async (t) => {
@@ -169,8 +175,8 @@ test('decision roles have empty workspaces and fail on model tool use without dr
     const session = await driver.open({ ...job, role })
     const send = state.sends.at(-1)!
     assert.deepEqual(send.options?.workspaceFiles, {})
-    assert.doesNotMatch(send.message, /private|\[3,7\]/)
-    assert.deepEqual(JSON.parse(send.message).replySchema, z.toJSONSchema(responses[role]))
+    assert.doesNotMatch(send.message, /private|Meet on Monday/)
+    assert.deepEqual(JSON.parse(send.message).replySchema, z.toJSONSchema(roleSchema(role, job.task)))
     const result = await session.wait(0, ignore)
     assert.equal(result.status, 'failed')
     assert.equal(result.usage?.tokens, 24)
@@ -252,11 +258,11 @@ test('a late completion after stop retains its cost and skips output retrieval',
 
 test('unsafe filenames and oversized inputs fail before admission', async (t) => {
   const { driver, state } = setup(t)
-  for (const artifact of ['../result.json', 'AGENTS.md', '.cursor/rules']) {
+  for (const artifact of ['../answer.md', 'AGENTS.md', '.cursor/rules']) {
     const unsafe = { ...job.task.outputs[0], artifact } as Job['task']['outputs'][number]
     await assert.rejects(driver.open({ ...job, task: { ...job.task, outputs: [unsafe] } }))
   }
-  await assert.rejects(driver.open({ ...job, files: { 'numbers.json': '€'.repeat(bytesLimit / 2) } }))
+  await assert.rejects(driver.open({ ...job, files: { 'context.txt': '€'.repeat(bytesLimit / 2) } }))
   assert.deepEqual(state.sends, [])
 })
 
@@ -271,7 +277,7 @@ test('missing regular files, scratch workspaces, truncated reads and oversized U
   state.files = []
   await run()
   assert.equal(state.calls.length, 1)
-  state.files = [{ name: 'result.json' }]
+  state.files = [{ name: 'answer.md' }]
   for (const tool of [{ scratchWorkspace: true as const }, { sessionId: 'other' }, { isError: true }]) {
     state.tool = tool
     await run()
@@ -295,23 +301,23 @@ test('a broken stream or foreign event never counts as completion', async (t) =>
 
 test('publication tags the exact bytes, MIME type, session and revision-specific identity', async (t) => {
   const { driver, state } = setup(t)
-  const key = 'run/root/1/result.json/abc'
-  const data = { runId: 'run', nodeId: 'root', revision: 1, name: 'result.json', digest: 'abc' }
-  await driver.publish({ key, ...data, mime: 'application/json', content: '{}', sessionId })
+  const key = 'run/root/1/answer.md/abc'
+  const data = { runId: 'run', nodeId: 'root', revision: 1, name: 'answer.md', digest: 'abc' }
+  await driver.publish({ key, ...data, mime: 'text/markdown', content: '# Notes', sessionId })
   assert.deepEqual(state.tags, [
     {
       key,
       kind: 'output',
-      title: 'result.json',
-      contents: '{}',
-      contentType: 'application/json',
+      title: 'answer.md',
+      contents: '# Notes',
+      contentType: 'text/markdown',
       sessionId,
       data
     }
   ])
 })
 
-test('only an explicit display schema reference can omit its worker bytes', async (t) => {
+test('a missing declared worker input prevents admission', async (t) => {
   const { driver, state } = setup(t)
   await assert.rejects(driver.open({ ...job, files: {} }), /Missing worker input/)
   assert.equal(state.sends.length, 0)
@@ -321,22 +327,11 @@ test('native SDK file tools round-trip an output and isolate a second workspace 
   const { createFileSystemTools, tempFs } = await import('@cursor/sdk')
   const first = createFileSystemTools(tempFs())
   const second = createFileSystemTools(tempFs())
-  const path = 'result.json'
-  const fileText = '{"maximum":42}'
+  const path = 'answer.md'
+  const fileText = '# Notes'
   assert.equal((await first.Write.execute({ path, fileText })).result?.status, 'success')
   const read = (await first.Read.execute({ path })).result
   assert.equal(read?.status, 'success')
   if (read?.status === 'success') assert.equal(read.value.content, fileText)
   assert.equal((await second.Read.execute({ path })).result?.status, 'error')
-})
-
-test('document jobs tell SDK sessions about web research and inline SVG drawings', () => {
-  const task = {
-    ...job.task,
-    outputs: [{ artifact: 'answer.md', schema: 'markdown-v1', timeUnit: 'none' }],
-    checks: ['document']
-  } as Job['task']
-  const { guide } = JSON.parse(message({ ...job, task }))
-  assert.match(guide, /webSearch and webFetch/)
-  assert.match(guide, /svg code block/)
 })

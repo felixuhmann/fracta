@@ -1,4 +1,4 @@
-import { complete, listModels } from './xai.ts'
+import { complete, listModels, type Recorder } from './xai.ts'
 import { TurnQueue } from './queue.ts'
 import { RequestError } from './coordinator.ts'
 import type { Admission, Job } from './contracts.ts'
@@ -6,7 +6,10 @@ import type { Admission, Job } from './contracts.ts'
 export class Connections {
   private accounts = new Map<string, { key: string; models: string[]; cancel: AbortController }>()
   private queue = new TurnQueue()
-  constructor(readonly live: boolean) {}
+  constructor(
+    readonly live: boolean,
+    private record?: Recorder
+  ) {}
   mode(owner: string) {
     const account = this.accounts.get(owner)
     const models = account?.models ?? []
@@ -47,7 +50,7 @@ export class Connections {
     return this.queue.submit(running, async (signal) => {
       if (!account || account.cancel.signal.aborted || !model || !account.models.includes(model))
         return { status: 'cancelled', text: '', files: {} }
-      return complete(account.key, model, job, AbortSignal.any([signal, account.cancel.signal]))
+      return complete(account.key, model, job, AbortSignal.any([signal, account.cancel.signal]), this.record)
     })
   }
 }

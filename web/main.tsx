@@ -1,434 +1,439 @@
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Label } from '@/components/ui/label'
 import { setNonce } from 'get-nonce'
-import { StrictMode, useState } from 'react'
+import { StrictMode, Suspense, lazy, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import {
-  ArrowUpRight,
-  ChevronDown,
-  CircleHelp,
-  FileInput,
-  LayoutDashboard,
-  Play,
-  Plus,
-  SlidersHorizontal,
-  TrendingUp
-} from 'lucide-react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { CircleHelp, FileText, MessageSquare, Paperclip, Plus, SlidersHorizontal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
-import { defaults, bytesLimit } from '../src/defaults'
-import { Database } from './database'
+import {
+  Sidebar,
+  SidebarHeader,
+  SidebarFooter,
+  SidebarContent,
+  SidebarMenu,
+  SidebarMenuItem,
+  SidebarMenuButton,
+  SidebarProvider,
+  useSidebar
+} from '@/components/ui/sidebar'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
+import { Modal } from './modal'
+import { defaults } from '../src/mission'
+import { AccountMenu, authClient, AuthPage } from './auth'
 import { DownloadLink, Preview, TaskDetails, Timeline, Usage } from './details'
-import { Connection, EditSource, Guardrails, sourceData } from './forms'
-import { Graph } from './graph'
-import { examples, tasksFor, type Output, type Task } from './tasks'
-import { useRun, type Example, type Snapshot } from './use-run'
-import { Header, Outline, TaskSearch, type Panel, type View } from './navigation'
+import { Connection, Guardrails } from './forms'
+import { RoleBadge, tasksFor, type Task } from './tasks'
+import { useRun, type Snapshot } from './use-run'
+import { Header, Outline, TaskSearch, type Panel } from './navigation'
+import { WorkspaceRouter, useWorkspace } from './routes'
+import { useReplay } from './replay'
+import { Composer } from './composer'
 import './style.css'
 
-type Limits = Snapshot['limits']
+const Database = lazy(() => import('./database').then((m) => ({ default: m.Database })))
+const Graph = lazy(() => import('./graph').then((m) => ({ default: m.Graph })))
+const Transcript = lazy(() => import('./transcript').then((m) => ({ default: m.Transcript })))
 
-function connectionLabel(mode: ReturnType<typeof useRun>['mode'], example: Example) {
-  if (!mode) return 'Connecting'
-  if (!example && mode.connected) return 'Grok connected'
-  if (mode.live) return 'Live SDK · Billable'
-  return example ? 'Local simulation' : 'Examples only'
-}
-
-function App() {
-  const api = useRun()
-  const { mode, run, example, busy } = api
-  const [view, setView] = useState<View>('Graph')
+function Workspace({ email, route }: { email: string; route: ReturnType<typeof useWorkspace> }) {
+  const { view, setView, runId, taskId } = route
+  const api = useRun(runId, route.started)
+  const { mode, busy } = api
+  const { setOpenMobile } = useSidebar()
+  const { run, active: replaying, controls } = useReplay(api.run)
   const [panel, setPanel] = useState<Panel>(null)
-  const [goal, setGoal] = useState('')
   const [context, setContext] = useState('')
-  const [sources, setSources] = useState({
-    mission: examples.mission.source,
-    numbers: examples.numbers.source
-  })
-  const [limits, setLimits] = useState<Record<string, Limits>>({})
+  const [reference, setReference] = useState(false)
   const [model, setModel] = useState('')
-  const [message, setMessage] = useState('')
-  const tasks = tasksFor(example, run)
-  const selected =
-    panel && typeof panel === 'object' && 'taskId' in panel ? tasks.find((t) => t.id === panel.taskId) : null
-  const inspect = (task: Task) => setPanel({ taskId: task.id })
-  const close = () => setPanel(null)
-  const open = (file: Output) => setPanel({ file })
-  const finished = run?.status === 'completed' || run?.status === 'cancelled'
-  const paused = run?.status === 'paused' || run?.status === 'blocked'
-  const blocked = run?.status === 'blocked' || run?.nodes.some((n) => n.status === 'blocked')
-  const locked = busy || (!!run && !finished)
-  const reconnect = !!run?.model && !mode?.models.includes(run.model)
-  const currentModel = mode?.models.includes(model) ? model : mode?.model
-  const result = run?.status === 'completed' ? run.nodes.find((n) => !n.parentId)?.outputs[0] : undefined
-  const key = run?.id ?? example ?? 'custom'
-  const settings = limits[key] ?? run?.limits ?? defaults
-  const custom = !example && !run
-  const title = example ? examples[example].title : run ? 'Custom run' : 'New run'
-  const modeText = connectionLabel(mode, example)
-  const guardrails = (
-    <Button type="button" variant="ghost" onClick={() => setPanel('limits')}>
-      <SlidersHorizontal />
-      Run guardrails
-    </Button>
-  )
-  function choose(next: Example) {
-    if (run && !example && !next) {
-      setGoal('')
-      setContext('')
-    }
-    if (run) {
-      setLimits((prev) => {
-        const nextLimits = { ...prev }
-        delete nextLimits[key]
-        if (!example && !next) delete nextLimits.custom
-        return nextLimits
-      })
-    }
-    setMessage('')
-    setView('Graph')
-    close()
-    api.choose(next)
+  const [limits, setLimits] = useState<Snapshot['limits']>()
+  const settings = limits ?? run?.limits ?? defaults
+  const tasks = useMemo(() => tasksFor(run), [run])
+  const selected = !panel && tasks.find((t) => t.id === taskId)
+  const inspect = (task: Task) => {
+    setOpenMobile(false)
+    setPanel(null)
+    route.setTask(task.id)
+  }
+  function close() {
+    if (taskId && !panel) route.setTask(null)
+    setPanel(null)
+  }
+  function choose(id?: string) {
+    setOpenMobile(false)
+    setPanel(null)
+    void route.choose(id)
     window.scrollTo(0, 0)
   }
-  function submit(answer?: string) {
-    setMessage('')
-    try {
-      if (run) {
-        if (blocked && !answer?.trim()) return setMessage('Enter the missing input to resume.')
-        const input =
-          blocked && example ? sourceData(example, answer ?? '') : { resolution: answer?.trim() || undefined }
-        void api.resume({ revision: run.revision, limits: settings, ...input }).then((ok) => {
-          if (ok && blocked && example && answer) setSources((prev) => ({ ...prev, [example]: answer }))
-        })
-      } else if (example) {
-        void api.start({
-          example,
-          goal: examples[example].goal,
-          ...sourceData(example, sources[example]),
-          limits: settings
-        })
-      } else if (goal.trim()) {
-        void api.start({
-          goal: goal.trim(),
-          context: context.trim() || undefined,
-          model: currentModel,
-          limits: settings
-        })
-      }
-    } catch (e) {
-      setMessage((e as Error).message)
-    }
-  }
-  const nav = (
-    <>
-      <h2>Workspace</h2>
-      <button className="nav-row" id="new" disabled={locked} onClick={() => choose(null)}>
-        <Plus />
-        New run
-      </button>
-      <details open className="examples">
-        <summary>
-          Examples <ChevronDown />
-        </summary>
-        {(['mission', 'numbers'] as const).map((name) => (
-          <button
-            className="nav-row"
-            key={name}
-            id={name}
-            disabled={locked}
-            aria-current={example === name ? 'page' : undefined}
-            onClick={() => choose(name)}
-          >
-            {name === 'mission' ? <LayoutDashboard /> : <TrendingUp />}
-            {examples[name].title}
-          </button>
-        ))}
-      </details>
-      {tasks.length > 0 && (
-        <section className="outline-tree">
-          <h2>Task tree</h2>
-          <Outline tasks={tasks} inspect={inspect} />
-        </section>
-      )}
-      {run && <Usage run={run} />}
-      <button className="nav-row help" onClick={() => setPanel('guide')}>
-        <CircleHelp />
-        How it works
-        <ArrowUpRight />
-      </button>
-    </>
-  )
-  const start = (
+  const finished = run?.status === 'completed' || run?.status === 'cancelled'
+  const paused = run?.status === 'paused' || run?.status === 'blocked'
+  const question = run?.nodes.find((n) => n.question)?.question
+  const currentModel = mode?.models.includes(model) ? model : mode?.model
+  const connected = mode?.connected || mode?.live
+  const reconnect = !!run?.model && !mode?.models.includes(run.model)
+  const result = run?.status === 'completed' ? run.nodes.find((n) => !n.parentId)?.outputs[0] : undefined
+  const guardrails = (
     <Button
-      id="start"
-      disabled={busy || !mode || (custom && (!goal.trim() || (!mode.connected && !mode.live)))}
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-label="Run guardrails"
+      title="Run guardrails"
+      onClick={() => setPanel('limits')}
     >
-      <Play size={14} fill="currentColor" />
-      Start run
+      <SlidersHorizontal />
+      Guardrails
     </Button>
+  )
+  const billing = (
+    <p className="hint billing">
+      {settings.starts} session starts ·{' '}
+      {settings.spending == null ? 'No spending threshold' : 'Pause at $' + settings.spending} · Model
+      requests may incur charges.
+    </p>
   )
   return (
     <>
-      <Header
-        view={view}
-        setView={setView}
-        custom={custom}
-        connected={!!mode?.connected}
-        setPanel={setPanel}
-      />
+      <Header view={view} setView={setView} custom={!run} connected={!!mode?.connected} setPanel={setPanel} />
       <div className="shell">
-        <aside>{panel !== 'nav' && nav}</aside>
-        <main>
-          <div className="eyebrow">
-            <strong>{run ? 'Run details' : example ? 'Example' : 'Workspace'}</strong>
-            <span id="mode">{modeText}</span>
-            {run && (
-              <span role="status" id="status" className="status" data-status={run.status}>
-                {run.status}
-              </span>
-            )}
-          </div>
-          <h1>{title}</h1>
-          {!custom && <p className="description">{run?.goal ?? examples[example!].goal}</p>}
-          {custom && (
-            <form
-              className="stack draft"
-              onSubmit={(e) => {
-                e.preventDefault()
-                submit()
+        <Sidebar>
+          <SidebarHeader>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton id="new" isActive={!runId} disabled={busy} onClick={() => choose()}>
+                  <Plus />
+                  New run
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarHeader>
+          <SidebarContent>
+            <aside>
+              {run && (
+                <>
+                  <h2>Task tree</h2>
+                  <section className="outline-tree">
+                    <Outline tasks={tasks} inspect={inspect} />
+                  </section>
+                  <Usage run={run} />
+                </>
+              )}
+              <h2>Recent runs</h2>
+              <SidebarMenu>
+                {api.history.map((item) => (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      title={item.goal}
+                      isActive={runId === item.id}
+                      onClick={() => choose(item.id)}
+                      disabled={busy}
+                    >
+                      <MessageSquare />
+                      <span>{item.goal}</span>
+                      <span
+                        aria-label={item.status}
+                        className="status"
+                        data-status={runId === item.id ? api.run?.status : item.status}
+                      />
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+              {!api.history.length && <p className="hint">Your runs will appear here.</p>}
+            </aside>
+          </SidebarContent>
+          <SidebarFooter>
+            <SidebarMenuButton
+              onClick={() => {
+                setOpenMobile(false)
+                setPanel('guide')
               }}
             >
-              <label>
-                Prompt
-                <textarea
-                  autoFocus
-                  id="goal"
-                  required
-                  maxLength={16000}
-                  rows={4}
-                  placeholder="What should Fracta do?"
-                  value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                />
-              </label>
-              <label>
-                Reference text <span className="hint">Optional</span>
-                <textarea
-                  id="context"
-                  maxLength={32000}
-                  rows={3}
-                  placeholder="Paste notes, data or source material here."
-                  value={context}
-                  onChange={(e) => setContext(e.target.value)}
-                />
-              </label>
-              {mode?.connected && (
-                <label>
-                  Model
-                  <select id="model" value={currentModel} onChange={(e) => setModel(e.target.value)}>
-                    {mode.models.map((name) => (
-                      <option key={name}>{name}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {mode?.connected || mode?.live ? (
-                <p>Model requests may incur charges.</p>
-              ) : (
-                <p>Connect Grok to start your own run, or choose a local example.</p>
-              )}
-              <div className="actions">
-                {start}
-                {guardrails}
+              <CircleHelp />
+              How it works
+            </SidebarMenuButton>
+            <AccountMenu email={email} />
+          </SidebarFooter>
+        </Sidebar>
+        <main className={!runId ? 'new-run' : ''}>
+          {runId && !run ? (
+            busy ? (
+              <output>Loading run…</output>
+            ) : (
+              <Button onClick={() => choose()}>Start a new run</Button>
+            )
+          ) : !run ? (
+            <>
+              <div className="eyebrow">
+                <strong>Workspace</strong>
+                <span id="mode">
+                  {!mode
+                    ? 'Connecting…'
+                    : mode.connected
+                      ? 'Grok connected'
+                      : mode.live
+                        ? 'Grok SDK · Web tools'
+                        : 'Grok disconnected'}
+                </span>
+              </div>
+              <h1>What should we work on?</h1>
+              <Composer
+                busy={busy}
+                disabled={!connected}
+                send={(goal) =>
+                  api.start({
+                    goal,
+                    context: context.trim() || undefined,
+                    model: currentModel,
+                    limits: settings
+                  })
+                }
+              >
                 <Button
                   type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setGoal('')
-                    setContext('')
-                    setLimits({ ...limits, custom: defaults })
-                  }}
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={reference}
+                  onClick={() => setReference(!reference)}
                 >
-                  Reset
+                  <Paperclip />
+                  Reference{context ? ' •' : ''}
                 </Button>
-              </div>
-            </form>
-          )}
-          {!run && example && (
-            <form
-              className="actions"
-              onSubmit={(e) => {
-                e.preventDefault()
-                submit()
-              }}
-            >
-              {start}
-              <Button type="button" variant="outline" onClick={() => setPanel('input')}>
-                <FileInput />
-                Edit input
-              </Button>
-              {guardrails}
-            </form>
-          )}
-          {run && (
+                {guardrails}
+                {mode?.connected && (
+                  <NativeSelect
+                    aria-label="Model"
+                    id="model"
+                    value={currentModel}
+                    onChange={(e) => setModel(e.target.value)}
+                  >
+                    {mode.models.map((name) => (
+                      <NativeSelectOption key={name}>{name}</NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Composer>
+              {reference && (
+                <Label className="reference" htmlFor="context">
+                  Reference text
+                  <Textarea
+                    id="context"
+                    maxLength={32000}
+                    rows={4}
+                    placeholder="Paste notes, data, or source material here."
+                    value={context}
+                    onChange={(e) => setContext(e.target.value)}
+                  />
+                </Label>
+              )}
+              {connected ? (
+                billing
+              ) : (
+                <p className="hint billing">
+                  <Button variant="link" size="inline" onClick={() => setPanel('connection')}>
+                    Connect Grok
+                  </Button>{' '}
+                  to start a run with your xAI key.
+                </p>
+              )}
+            </>
+          ) : (
             <>
-              {paused && (
-                <form
-                  id="resume"
-                  className="stack"
-                  key={run.revision}
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    submit(String(new FormData(e.currentTarget).get('answer')))
-                  }}
-                >
-                  <h2>{blocked ? 'Input needed' : 'Run paused'}</h2>
-                  <p id="reason">{run.nodes.find((n) => n.status === 'blocked')?.question || run.reason}</p>
-                  {reconnect && <p>Reconnect to {run.model} to resume this run.</p>}
-                  <label>
-                    {blocked && example ? examples[example].label : 'Resolution'}
-                    <textarea
-                      name="answer"
-                      id="answer"
-                      rows={2}
-                      required={blocked}
-                      maxLength={blocked && example ? bytesLimit : 16000}
-                    />
-                  </label>
-                  <div className="actions">
-                    <Button disabled={busy || reconnect}>Resume run</Button>
+              <div className="eyebrow">
+                <strong>{replaying ? 'Replay' : 'Run'}</strong>
+                <span id="mode">{run.model ?? 'Grok SDK · Web tools'}</span>
+                <output id="status" className="status" data-status={run.status}>
+                  {run.status}
+                </output>
+              </div>
+              <h1 className="run-title">{run.goal}</h1>
+              {paused && !replaying && (
+                <section className="resolution">
+                  <h2>{question ? 'Input needed' : 'Run paused'}</h2>
+                  <p id="reason">{question || run.reason}</p>
+                  {reconnect && <p>Reconnect to {run.model} to resume.</p>}
+                  <Composer
+                    key={run.revision}
+                    resume
+                    allowEmpty={!!limits && !question}
+                    busy={busy}
+                    disabled={reconnect}
+                    send={(resolution) =>
+                      api.resume({
+                        revision: run.revision,
+                        limits: settings,
+                        resolution: resolution.trim() || undefined
+                      })
+                    }
+                  >
                     {guardrails}
-                  </div>
-                </form>
+                  </Composer>
+                  {billing}
+                </section>
               )}
               <div id="result" className="actions">
-                {result && (
+                {result && !replaying && (
                   <>
-                    <Button onClick={() => open(result)}>
-                      <FileInput />
+                    <Button onClick={() => setPanel({ file: result })}>
+                      <FileText />
                       Preview {result.name}
                     </Button>
                     <DownloadLink file={result} run={run} />
                   </>
                 )}
-                {finished ? (
-                  <Button variant="outline" onClick={() => choose(null)}>
-                    <Plus />
-                    New run
-                  </Button>
+                {replaying || finished ? (
+                  controls
                 ) : (
                   <Button id="cancel" disabled={busy} variant="outline" onClick={() => api.cancel()}>
+                    <X />
                     Cancel run
                   </Button>
                 )}
               </div>
+              <div className="workspace">
+                <Suspense fallback={<output>Opening {view}…</output>}>
+                  {view === 'Graph' ? (
+                    <Graph tasks={tasks} inspect={inspect} />
+                  ) : view === 'Database' ? (
+                    <Database tasks={tasks} inspect={inspect} />
+                  ) : (
+                    <Timeline run={run} />
+                  )}
+                </Suspense>
+              </div>
+              <div className="mobile-usage">
+                <Usage run={run} />
+              </div>
             </>
           )}
-          {(message || api.error) && <p role="alert">{message || api.error}</p>}
-          {api.notice && <p role="status">{api.notice}</p>}
-          {!custom && (
-            <div className="workspace">
-              {view === 'Graph' ? (
-                <Graph key={key} tasks={tasks} inspect={inspect} />
-              ) : view === 'Database' ? (
-                <Database key={key} tasks={tasks} inspect={inspect} />
-              ) : (
-                <Timeline run={run} />
-              )}
-            </div>
-          )}
-          {run && (
-            <div className="mobile-usage">
-              <Usage run={run} />
-            </div>
-          )}
+          {api.error && panel !== 'connection' && <p role="alert">{api.error}</p>}
+          {api.notice && <output>{api.notice}</output>}
         </main>
       </div>
-      {panel === 'nav' && (
-        <Dialog title="Fracta" onClose={close}>
-          {nav}
-        </Dialog>
-      )}
       {panel === 'search' && (
-        <Dialog title="Search tasks" onClose={close}>
+        <Modal title="Search tasks" onClose={close}>
           <TaskSearch tasks={tasks} inspect={inspect} />
-        </Dialog>
+        </Modal>
       )}
       {panel === 'connection' && (
-        <Dialog title={mode?.connected ? 'Grok connection' : 'Connect Grok'} onClose={close}>
+        <Modal title={mode?.connected ? 'Grok connection' : 'Connect Grok'} onClose={close}>
           <Connection api={api} done={close} />
-        </Dialog>
+        </Modal>
       )}
       {panel === 'limits' && (
-        <Dialog title="Run guardrails" onClose={close}>
+        <Modal title="Run guardrails" onClose={close}>
           <Guardrails
             limits={settings}
             save={(value) => {
-              setLimits({ ...limits, [key]: value })
+              setLimits(value)
               close()
             }}
           />
-        </Dialog>
+        </Modal>
       )}
-      {panel === 'input' && example && (
-        <Dialog title="Edit input" onClose={close}>
-          <EditSource
-            source={sources[example]}
-            example={example}
-            save={(v) => {
-              setSources({ ...sources, [example]: v })
-              setMessage('')
-              close()
-            }}
-          />
-        </Dialog>
+      {selected && run && (
+        <Modal inspector title={selected.id === 'root' ? 'Root task' : selected.id} onClose={close}>
+          <div className="inspector-role">
+            <RoleBadge task={selected} />
+          </div>
+          <Tabs defaultValue="transcript">
+            <TabsList variant="line">
+              <TabsTrigger value="transcript">Transcript</TabsTrigger>
+              <TabsTrigger value="details">Details</TabsTrigger>
+            </TabsList>
+            <TabsContent value="transcript">
+              <Suspense fallback={<p>Opening transcript…</p>}>
+                <Transcript task={selected} events={run.events} replay={replaying} />
+              </Suspense>
+              <p className="hint mt-4">
+                {replaying ? 'Playing recorded events.' : 'Updates after each action or validated reply.'}{' '}
+                Private inputs and internal reasoning are hidden.
+              </p>
+            </TabsContent>
+            <TabsContent value="details">
+              <TaskDetails task={selected} open={(file) => setPanel({ file })} />
+            </TabsContent>
+          </Tabs>
+        </Modal>
       )}
-      {selected && (
-        <Dialog title={example ? selected.title : 'Task details'} onClose={close}>
-          <TaskDetails task={selected} open={open} />
-        </Dialog>
-      )}
-      {panel && typeof panel === 'object' && 'file' in panel && run && (
-        <Preview file={panel.file} run={run} close={close} />
-      )}
+      {panel && typeof panel === 'object' && run && <Preview file={panel.file} run={run} close={close} />}
       {panel === 'guide' && (
-        <Dialog title="How Fracta works" onClose={close}>
+        <Modal title="How Fracta works" onClose={close}>
           <div className="stack">
             <p>
-              Choose New run to describe a result and add reference text.{' '}
-              {mode?.live
-                ? 'Examples use billable SDK sessions.'
-                : 'Examples run locally without an API key. Your own prompts require a key and may incur charges.'}
+              Describe the result you want. Add reference text if the answer needs specific context. Each run
+              produces a Markdown document.
             </p>
             <section>
-              <h3>Follow the task tree</h3>
+              <h3>Follow the work</h3>
               <p>
-                A grader decides whether to split a task, ask for input, or send it to a worker. A reviewer
-                checks each split. Select a task to inspect decisions, dependencies, and files.
+                A grader assesses each task. A planner can split it into smaller tasks for review. The
+                orchestrator coordinates workers, and a reviewer checks the final answer. Open a task to see
+                its transcript.
               </p>
             </section>
             <section>
-              <h3>Manage the budget</h3>
+              <h3>Agent access</h3>
               <p>
-                Each grader, planner, reviewer, and worker attempt uses a session start. Adjust Run guardrails
-                before starting or resuming. Used starts carry over.
+                {mode?.live && !mode.connected
+                  ? 'SDK workers can search and fetch the web and work with files in an isolated workspace.'
+                  : 'With an xAI key, agents only receive text and declared inputs. Web tools require SDK mode without a connected key.'}{' '}
+                Agents have no shell access.
               </p>
             </section>
             <section>
-              <h3>Check the result</h3>
+              <h3>Cost and privacy</h3>
               <p>
-                A separate reviewer checks your custom answer. Preview or download the result when the run
-                completes. Markdown appears as plain text.
+                Each role attempt can incur charges. Spending thresholds pause new attempts. Work in progress
+                can still cost money. Your prompt, inputs, responses and outputs are saved for replay. Keep
+                secrets out of prompts.
               </p>
             </section>
           </div>
-        </Dialog>
+        </Modal>
       )}
     </>
   )
 }
+
+function Account({ email }: { email: string }) {
+  const [client] = useState(() => new QueryClient())
+  const route = useWorkspace()
+  return (
+    <QueryClientProvider client={client}>
+      <SidebarProvider className="flex-col" defaultOpen={!document.cookie.includes('sidebar_state=false')}>
+        <Workspace key={route.runId ?? 'new'} route={route} email={email} />
+      </SidebarProvider>
+    </QueryClientProvider>
+  )
+}
+
+function App() {
+  const { data, isPending, error, refetch } = authClient.useSession()
+  if (isPending)
+    return (
+      <main>
+        <output>Opening workspace…</output>
+      </main>
+    )
+  if (error)
+    return (
+      <main>
+        <p role="alert">Could not check your session.</p>
+        <Button onClick={() => refetch()}>Try again</Button>
+      </main>
+    )
+  if (!data) return <AuthPage />
+  return (
+    <WorkspaceRouter>
+      <Account key={data.user.id} email={data.user.email} />
+    </WorkspaceRouter>
+  )
+}
+
 const nonce = document.querySelector<HTMLMetaElement>('meta[property=csp-nonce]')?.nonce
 if (nonce) setNonce(nonce)
+document.documentElement.dataset.theme = localStorage.getItem('theme') === 'light' ? 'light' : 'dark'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

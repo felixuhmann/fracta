@@ -1,13 +1,17 @@
+import { Label } from '@/components/ui/label'
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { ranges } from '../src/mission'
+import { Input } from '@/components/ui/input'
 import { bytesLimit } from '../src/defaults'
-import { useRef, useState, type FormEvent } from 'react'
-import { ArrowUpRight, Upload } from 'lucide-react'
+import { type FormEvent } from 'react'
+import { ArrowUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { examples } from './tasks'
-import type { Example, Snapshot, useRun } from './use-run'
+import type { Snapshot, useRun } from './use-run'
 
 type Controller = ReturnType<typeof useRun>
 type Limits = Snapshot['limits']
-type ExampleName = NonNullable<Example>
+
 const fields: Record<keyof Limits, [string, number, number | null, string]> = {
   starts: ['Session starts', 1, 200, 'Total attempts across all roles, including retries.'],
   nodes: ['Tasks', 1, 60, 'Total tasks including the root.'],
@@ -29,43 +33,40 @@ const fields: Record<keyof Limits, [string, number, number | null, string]> = {
 
 export function Guardrails({ limits, save }: { limits: Limits; save: (value: Limits) => void }) {
   const names = Object.keys(fields) as (keyof Limits)[]
+  const {
+    register,
+    handleSubmit,
+    formState: { errors }
+  } = useForm<Limits>({ defaultValues: limits, resolver: zodResolver(ranges) })
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        const next = { ...limits }
-        for (const key of names) next[key] = Number(data.get(key))
-        if (!data.get('spending')) next.spending = null
-        save(next)
-      }}
-    >
+    <form noValidate onSubmit={handleSubmit(save)}>
       {names.map((key) => {
         const [label, min, max, hint] = fields[key]
         return (
-          <label key={key} className="setting">
+          <Label key={key} className="setting">
             <span>
               {label}
               <small>{hint}</small>
             </span>
-            <input
+            <Input
               id={key === 'starts' ? 'limit' : key}
-              name={key}
-              defaultValue={limits[key] ?? ''}
+              {...register(key, {
+                setValueAs: (v) => (v === '' ? (key === 'spending' ? null : NaN) : Number(v))
+              })}
+              aria-invalid={!!errors[key]}
               type="number"
               step={key === 'spending' ? 'any' : 1}
               min={min}
               max={max ?? undefined}
               required={key !== 'spending'}
               placeholder="No cap"
-              onInput={(e) => {
-                const el = e.currentTarget
-                el.setCustomValidity(
-                  key === 'spending' && el.valueAsNumber <= 0 ? 'Enter a positive amount.' : ''
-                )
-              }}
             />
-          </label>
+            {errors[key] && (
+              <small role="alert" className="col-span-2">
+                {errors[key]?.message}
+              </small>
+            )}
+          </Label>
         )
       })}
       <div className="sticky bottom-0 flex justify-end bg-background py-3">
@@ -87,7 +88,7 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
   return mode?.connected ? (
     <div className="stack">
       <p>
-        Grok is connected. Disconnecting clears the key and stops outstanding xAI requests for this browser.
+        Grok is connected. Disconnecting clears the key and stops outstanding xAI requests for your account.
       </p>
       <Button
         id="disconnect"
@@ -103,7 +104,7 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
   ) : (
     <form className="stack" autoComplete="off" onSubmit={connect}>
       <div className="flex justify-between">
-        <label htmlFor="key">xAI API key</label>
+        <Label htmlFor="key">xAI API key</Label>
         <a
           className="inline-flex items-center gap-1"
           target="_blank"
@@ -113,7 +114,7 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
           Get a key <ArrowUpRight />
         </a>
       </div>
-      <input
+      <Input
         id="key"
         name="key"
         type="password"
@@ -132,89 +133,4 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
       </Button>
     </form>
   )
-}
-
-export function EditSource({
-  example,
-  source,
-  save
-}: {
-  example: ExampleName
-  source: string
-  save: (source: string) => void
-}) {
-  const [value, setValue] = useState(source)
-  const [error, setError] = useState('')
-  const file = useRef<HTMLInputElement>(null)
-  return (
-    <form
-      className="stack"
-      onSubmit={(e) => {
-        e.preventDefault()
-        save(value)
-      }}
-    >
-      <div className="flex items-center justify-between">
-        <label htmlFor="source">{examples[example].label}</label>
-        {example === 'mission' && (
-          <>
-            <input
-              hidden
-              ref={file}
-              id="upload-file"
-              type="file"
-              accept=".csv,text/csv"
-              onChange={async (e) => {
-                const csv = e.target.files?.[0]
-                e.target.value = ''
-                if (!csv) return
-                if (csv.size > bytesLimit) return setError('Choose a CSV up to 128 KB.')
-                try {
-                  setValue(await csv.text())
-                  setError('')
-                } catch {
-                  setError('Could not read the file.')
-                }
-              }}
-            />
-            <Button type="button" variant="outline" size="sm" onClick={() => file.current?.click()}>
-              <Upload />
-              Import CSV
-            </Button>
-          </>
-        )}
-      </div>
-      <textarea
-        id="source"
-        spellCheck={false}
-        wrap="off"
-        rows={example === 'mission' ? 9 : 3}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
-      {error && <p role="alert">{error}</p>}
-      <div className="flex items-center justify-between">
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            setValue(examples[example].source)
-            setError('')
-          }}
-        >
-          Reset
-        </Button>
-        <Button>Save input</Button>
-      </div>
-    </form>
-  )
-}
-
-export function sourceData(example: ExampleName, value: string) {
-  if (!value.trim()) return {}
-  if (example === 'mission') return { csv: value }
-  const fields = value.trim().split(/\s*,\s*|\s+/)
-  if (fields.some((field) => !field || !Number.isFinite(Number(field))))
-    throw Error('Enter numbers separated by commas or spaces.')
-  return { numbers: fields.map(Number) }
 }

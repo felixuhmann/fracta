@@ -1,13 +1,17 @@
+import { betterAuth } from 'better-auth'
+import { prismaAdapter } from 'better-auth/adapters/prisma'
+import { database } from './database.ts'
+import { replay } from './run-store.ts'
+import { bodyLimit } from 'hono/body-limit'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:http'
-import { randomBytes, createHash } from 'node:crypto'
-import { readFile, mkdir } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { Hono, type Handler } from 'hono'
 import { getRequestListener, type HttpBindings } from '@hono/node-server'
 import agent from '../agent/bot/agent.ts'
-import { styleHash } from './delivery.ts'
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { serve, loadProject, resolveApiKeySync } from '@grok/agent-sdk'
@@ -25,7 +29,7 @@ function secret() {
 export async function host(
   live = false,
   port = 3000,
-  stateRoot = join(homedir(), '.fracta', live ? 'live' : 'demo')
+  stateRoot = join(homedir(), '.fracta', live ? 'live' : 'app')
 ) {
   await mkdir(stateRoot, { recursive: true, mode: 0o700 })
   const project = await loadProject('./agent', { strict: true })
@@ -52,6 +56,13 @@ export async function host(
       ])
     if (!resolveApiKeySync()) throw Error('Sign in with npx agent-sdk login before starting live mode')
   }
+  execFileSync('./node_modules/.bin/prisma', ['migrate', 'deploy'], { stdio: 'pipe' })
+  const db = database()
+  const secretPath = join(stateRoot, 'auth.secret')
+  await writeFile(secretPath, secret(), { mode: 0o600, flag: 'wx' }).catch((error) => {
+    if (error.code !== 'EEXIST') throw error
+  })
+  const signingKey = await readFile(secretPath, 'utf8')
   const token = secret()
   const sdk = await serve(project, {
     authToken: token,
@@ -64,7 +75,7 @@ export async function host(
     reminders: false,
     schedules: false
   })
-  const privateHeaders = { authorization: 'Bearer ' + token, 'x-fracta-mode': live ? 'live' : 'fixture' }
+  const privateHeaders = { authorization: 'Bearer ' + token, 'x-fracta-mode': live ? 'live' : 'api' }
   const listing = await fetch(sdk.url + '/v1/tools', { headers: privateHeaders })
   if (!listing.ok || (await listing.json()).tools?.length !== 0) {
     await sdk.close()
@@ -78,6 +89,25 @@ export async function host(
     throw Error('Cannot recover Fracta state')
   }
   let origin = ''
+  function createAuth() {
+    return betterAuth({
+      appName: 'Fracta',
+      baseURL: origin,
+      secret: signingKey,
+      database: prismaAdapter(db, { provider: 'postgresql' }),
+      emailAndPassword: { enabled: true, minPasswordLength: 8 },
+      advanced: {
+        ipAddress: { ipAddressHeaders: ['x-real-ip'] },
+        defaultCookieAttributes: { sameSite: 'strict', httpOnly: true }
+      },
+      rateLimit: {
+        enabled: true,
+        window: 60,
+        max: 100,
+        customRules: { '/sign-in/email': { window: 60, max: 10 }, '/sign-up/email': { window: 60, max: 6 } }
+      }
+    })
+  }
   const app = new Hono<Environment>()
   app.notFound((c) => c.json({ error: 'Unknown route' }, 404))
   app.onError((_error, c) => c.json({ error: 'Channel unavailable' }, 502))
@@ -88,18 +118,13 @@ export async function host(
     if (method === 'HEAD' || (url !== c.req.path && !url?.startsWith('/?'))) return c.notFound()
     const nonce = secret()
     c.set('nonce', nonce)
-    const cookie = headers.cookie?.match(/(?:^|; *)fracta=([0-9a-f]{64})(?:;|$)/)?.[1]
-    const owner = cookie ?? secret()
-    c.set('owner', createHash('sha256').update(owner).digest('hex'))
     await next()
     c.header('cache-control', 'no-store')
     c.header('x-content-type-options', 'nosniff')
     c.header(
       'content-security-policy',
-      `default-src 'none'; style-src 'self' 'sha256-${styleHash}' 'nonce-${nonce}'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`
+      `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`
     )
-    if (!cookie)
-      c.header('set-cookie', 'fracta=' + owner + '; Path=/; SameSite=Strict; HttpOnly; Max-Age=2592000')
   })
   app.get('/', async (c) => {
     const html = await readFile('dist/index.html', 'utf8')
@@ -112,6 +137,39 @@ export async function host(
     if (!data) return c.notFound()
     c.header('content-type', assets.get(match[1]))
     return c.body(data)
+  })
+  app.use('/api/auth/*', async (c, next) => {
+    c.req.raw.headers.set('x-real-ip', c.env.incoming.socket.remoteAddress!)
+    await next()
+  })
+  app.use(
+    '/api/auth/*',
+    bodyLimit({ maxSize: 16384, onError: (c) => c.json({ error: 'Request too large' }, 413) })
+  )
+  app.on(
+    ['GET', 'POST'],
+    ['/api/auth/get-session', '/api/auth/sign-up/email', '/api/auth/sign-in/email', '/api/auth/sign-out'],
+    async (c) => {
+      if (c.req.path === '/api/auth/sign-out' && c.req.method === 'POST') {
+        const session = await auth.api.getSession({ headers: c.req.raw.headers })
+        const response = await auth.handler(c.req.raw)
+        if (session && response.ok)
+          await fetch(sdk.url + '/v1/channels/fracta/connection', {
+            method: 'DELETE',
+            headers: { ...privateHeaders, 'x-fracta-owner': session.user.id }
+          })
+        return response
+      }
+      return auth.handler(c.req.raw)
+    }
+  )
+  app.use('*', async (c, next) => {
+    if (!['/mode', '/connection', '/runs'].includes(c.req.path) && !c.req.path.startsWith('/runs/'))
+      return c.notFound()
+    const session = await auth.api.getSession({ headers: c.req.raw.headers })
+    if (!session) return c.json({ error: 'Sign in to continue' }, 401)
+    c.set('owner', session.user.id)
+    await next()
   })
   const proxy: Handler<Environment> = async (c) => {
     const { method, path } = c.req
@@ -157,8 +215,12 @@ export async function host(
   const run = '/runs/:id{[0-9a-f-]{36}}'
   app.get('/mode', proxy)
   app.on(['POST', 'DELETE'], '/connection', proxy)
-  app.post('/runs', proxy)
+  app.on(['GET', 'POST'], '/runs', proxy)
   app.get(run, proxy)
+  app.get(run + '/replay', async (c) => {
+    const frames = await replay(db, c.get('owner'), c.req.param('id')!)
+    return frames ? c.json(frames) : c.json({ error: 'Run unavailable' }, 404)
+  })
   app.get(run + '/events', proxy)
   app.get(run + '/artifacts/:key{[a-z0-9.-]+}', proxy)
   app.post(run + '/:action{cancel|resume}', proxy)
@@ -168,12 +230,14 @@ export async function host(
   const address = ui.address()
   if (!address || typeof address === 'string') throw Error('Missing UI address')
   origin = 'http://127.0.0.1:' + address.port
+  const auth = createAuth()
   return {
     origin,
     close: async () => {
       ui.close()
       ui.closeAllConnections()
       await sdk.close()
+      await db.$disconnect()
     }
   }
 }

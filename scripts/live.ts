@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { host } from '../src/server.ts'
 import type { Coordinator } from '../src/coordinator.ts'
 
 type Snapshot = ReturnType<Coordinator['get']>
 const app = await host(true, 0)
-const output = join(homedir(), '.fracta', 'checks')
-await mkdir(output, { recursive: true, mode: 0o700 })
-async function run(input: object) {
+try {
   const start = Date.now()
   const response = await fetch(app.origin + '/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input)
+    body: JSON.stringify({
+      goal: 'Write a one-sentence meeting reminder with the day and room from the supplied notes.',
+      context: 'The meeting is on Monday in room B12.'
+    })
   })
   assert.equal(response.status, 200)
   const { id } = await response.json()
@@ -22,7 +20,9 @@ async function run(input: object) {
   const headers = { cookie: response.headers.get('set-cookie')!.split(';')[0] }
   let result: Snapshot
   for (;;) {
-    result = await (await fetch(url, { headers })).json()
+    const snapshot = await fetch(url, { headers })
+    assert.equal(snapshot.status, 200)
+    result = await snapshot.json()
     if (result.status !== 'running') break
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
@@ -36,28 +36,17 @@ async function run(input: object) {
     corrections: events.filter((e) => e.message.includes(' rejected.')).length
   })
   assert.equal(status, 'completed', result.reason)
-  const artifact = await fetch(url + '/artifacts/' + result.nodes[0].outputs[0].key, { headers })
+  assert.equal(result.nodes.length, 1)
+  assert.ok(events.some((e) => e.message.startsWith('root · ready.')))
+  assert.ok(events.some((e) => e.message.startsWith('root review. Approved the answer.')))
+  const [output] = result.nodes[0].outputs
+  assert.equal(output.name, 'answer.md')
+  const artifact = await fetch(url + '/artifacts/' + output.key, { headers })
   assert.equal(artifact.status, 200)
-  return { result, bytes: await artifact.text() }
-}
-
-try {
-  const maximum = await run({ goal: 'Find the maximum of three numbers', numbers: [4, 27, 5] })
-  assert.deepEqual(JSON.parse(maximum.bytes), { maximum: 27 })
-  assert.equal(maximum.result.nodes.length, 1)
-  assert.ok(maximum.result.events.some((e) => e.message.startsWith('root · ready.')))
-  const fixture = maximum.result.events
-    .map((e) => e.message)
-    .filter((s) => /^root · (grader|worker) (ready|admitted|running|completed)$/.test(s))
-  await writeFile(join(output, 'maximum-events.json'), JSON.stringify(fixture, null, 2))
-  if (process.argv.includes('--dashboard')) {
-    const dashboard = await run({
-      goal: 'Build an offline flight dashboard showing altitude over time, peak altitude and the first temperature above 80 °C.',
-      csv: 'seconds,altitude_m,temp_c\n0,0,24\n2,50,80\n5,60,81'
-    })
-    assert.match(dashboard.bytes, /"peak_m":60,"first_alert_s":5/)
-    await writeFile(join(output, 'index.html'), dashboard.bytes)
-  }
+  assert.match(artifact.headers.get('content-type') ?? '', /^text\/markdown\b/)
+  const answer = await artifact.text()
+  assert.match(answer, /\bMonday\b/i)
+  assert.match(answer, /\bB12\b/i)
 } finally {
   await app.close()
 }

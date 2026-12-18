@@ -84,7 +84,7 @@ function inputs({ role, files, task }: Job) {
 }
 
 function prompt(job: Job, schema: z.ZodType) {
-  const { title, files, role, candidate, ...details } = job
+  const { title: _title, files: _files, role, candidate, ...details } = job
   return JSON.stringify({
     role,
     replySchema: z.toJSONSchema(schema),
@@ -96,7 +96,14 @@ function prompt(job: Job, schema: z.ZodType) {
   })
 }
 
-export async function complete(key: string, model: string, job: Job, signal: AbortSignal): Promise<Outcome> {
+export type Recorder = (title: string, field: 'request' | 'response', body: unknown) => Promise<void>
+export async function complete(
+  key: string,
+  model: string,
+  job: Job,
+  signal: AbortSignal,
+  record?: Recorder
+): Promise<Outcome> {
   let usage: Outcome['usage']
   try {
     signal.throwIfAborted()
@@ -111,9 +118,11 @@ export async function complete(key: string, model: string, job: Job, signal: Abo
       { role: 'user', content }
     ]
     signal.throwIfAborted()
-    const result = completion.parse(
-      await request(key, 'chat/completions', signal, JSON.stringify({ model, messages }))
-    )
+    const payload = { model, messages }
+    await record?.(job.title, 'request', payload)
+    const raw = await request(key, 'chat/completions', signal, JSON.stringify(payload))
+    await record?.(job.title, 'response', raw)
+    const result = completion.parse(raw)
     const ticks = result.usage?.cost_in_usd_ticks
     usage = { tokens: result.usage?.total_tokens ?? 0, cost: ticks == null ? null : ticks / 10_000_000_000 }
     signal.throwIfAborted()

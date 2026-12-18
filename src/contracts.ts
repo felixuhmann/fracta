@@ -2,18 +2,7 @@ import { z } from 'zod'
 
 import { bytesLimit } from './defaults.ts'
 export { bytesLimit }
-export const filenames = [
-  'flight.csv',
-  'fixture.json',
-  'samples.json',
-  'flight.json',
-  'view.html',
-  'index.html',
-  'result.json',
-  'numbers.json',
-  'answer.md',
-  'context.txt'
-] as const
+export const filenames = ['answer.md', 'context.txt'] as const
 const part = z.string().regex(/^part-[a-z][a-z0-9-]{0,39}\.md$/)
 export const filename = z.union([z.enum(filenames), part])
 export type Files = Record<string, string>
@@ -25,18 +14,9 @@ const reason = z.string().trim().min(1).max(600)
 export const file = z.strictObject({
   artifact: filename,
   schema: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
-  timeUnit: z.enum(['s', 'ms', 'none'])
+  timeUnit: z.literal('none')
 })
-export const checks = [
-  'samples-schema',
-  'flight-schema',
-  'peak-matches-samples',
-  'first-temp-above-80',
-  'view',
-  'dashboard',
-  'maximum',
-  'document'
-] as const
+export const checks = ['document'] as const
 export const contract = z.strictObject({
   id,
   goal: z.string().trim().min(1).max(16000),

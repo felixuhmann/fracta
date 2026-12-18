@@ -1,245 +1,192 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { z } from 'zod'
-import type { Connections } from '../src/connections.ts'
+import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import ky, { isHTTPError } from 'ky'
+import { useEffect, useRef, useState } from 'react'
+import { z } from 'zod'
+import type { Coordinator } from '../src/coordinator.ts'
 import type { createBody, resumeBody } from '../src/mission.ts'
 import type { snapshot } from '../src/state.ts'
 
 export type Snapshot = ReturnType<typeof snapshot>
-export type Example = 'mission' | 'numbers' | null
-type Mode = ReturnType<Connections['mode']>
+type History = ReturnType<Coordinator['list']>
+type Create = z.input<typeof createBody>
+type Resume = z.input<typeof resumeBody>
+type Command =
+  | { type: 'connect' | 'disconnect' }
+  | { type: 'start'; input: Create }
+  | { type: 'resume'; id: string; input: Resume }
+  | { type: 'cancel'; id: string }
 
-function initialSelection() {
-  const params = new URLSearchParams(location.hash.slice(1))
-  const id = params.get('run')
-  const name = params.get('example') ?? (id ? null : 'mission')
-  const example: Example = name === 'mission' || name === 'numbers' ? name : null
-  return { id, example }
-}
+const modeSchema = z.object({
+  live: z.boolean(),
+  connected: z.boolean(),
+  models: z.array(z.string()),
+  model: z.string().optional()
+})
+const revision = z.object({ revision: z.int().nonnegative() }).transform((run) => run.revision)
 
-function select(example: Example, id?: string) {
-  const params = new URLSearchParams()
-  if (id) params.set('run', id)
-  if (example || !id) params.set('example', example ?? 'custom')
-  history.replaceState(null, '', '#' + params)
-}
-
+const api = ky.create({ retry: 0 })
+const modeKey = ['mode'] as const
+const historyKey = ['runs'] as const
+const historyOnly = { queryKey: historyKey, exact: true }
+const runKey = (id?: string) => [...historyKey, id] as const
+const writeKey = ['run-action'] as const
 const pathFor = (id: string) => '/runs/' + encodeURIComponent(id)
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : 'Request failed'
+function retryRead(count: number, error: Error) {
+  return count < 2 && (!isHTTPError(error) || error.response.status >= 500)
 }
 
-async function request<T>(
-  path: string,
-  signal: AbortSignal,
-  body?: unknown,
-  method = body ? 'POST' : 'GET'
-): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    signal,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: JSON.stringify(body)
-  })
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
-    throw Error(typeof data?.error === 'string' ? data.error : 'Request failed (' + response.status + ')')
-  }
-  return response.json()
-}
-
-async function requestMode(signal: AbortSignal, change?: { key: string } | 'disconnect'): Promise<Mode> {
-  const path = change ? '/connection' : '/mode'
-  const { live, connected, models, model } =
-    change === 'disconnect'
-      ? await request<Mode>(path, signal, undefined, 'DELETE')
-      : await request<Mode>(path, signal, change)
-  return { live, connected, models, model }
-}
-
-export function useRun() {
-  const [initial] = useState(initialSelection)
-  const [example, setExample] = useState(initial.example)
-  const [mode, setMode] = useState<Mode | null>(null)
-  const [run, setRun] = useState<Snapshot | null>(null)
-  const [busy, setBusy] = useState(true)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [modeWarning, setModeWarning] = useState('')
-  const pending = useRef<AbortController | null>(null)
-
-  const action = useCallback(async function submit<T>(
-    load: (signal: AbortSignal) => Promise<T>,
-    apply: (value: T) => void,
-    failure?: string
-  ) {
-    if (pending.current) return false
-    const controller = new AbortController()
-    pending.current = controller
-    setBusy(true)
-    setError('')
-    try {
-      const value = await load(controller.signal)
-      if (controller.signal.aborted) return false
-      apply(value)
-      return true
-    } catch (err) {
-      if (!controller.signal.aborted) setError(failure ?? message(err))
-      return false
-    } finally {
-      if (!controller.signal.aborted) {
-        pending.current = null
-        setBusy(false)
-      }
-    }
-  }, [])
-
+function useRunStream(id: string | undefined) {
+  const client = useQueryClient()
+  const [reconnecting, setReconnecting] = useState<string>()
   useEffect(() => {
-    void action(async (signal) => {
-      const current = await requestMode(signal)
-      signal.throwIfAborted()
-      setMode(current)
-      return initial.id ? request<Snapshot>(pathFor(initial.id), signal) : null
-    }, setRun)
-    return () => {
-      pending.current?.abort()
-      pending.current = null
-    }
-  }, [action, initial])
-
-  const acceptSnapshot = useCallback((next: Snapshot) => {
-    setRun((current) => (current?.id === next.id && next.revision >= current.revision ? next : current))
-  }, [])
-
-  const streamId = run && run.status !== 'completed' && run.status !== 'cancelled' ? run.id : null
-  const [reconnect, setReconnect] = useState(0)
-  const paused = run?.model && run.status === 'paused' ? run.id : null
-  useEffect(() => {
-    setModeWarning('')
-    if (!paused || busy) return
-    const controller = new AbortController()
-    const { signal } = controller
-    requestMode(signal).then(
-      (current) => {
-        if (!signal.aborted) setMode(current)
-      },
-      () => {
-        if (!signal.aborted) setModeWarning('Could not verify the connection. Reload to try again.')
-      }
-    )
-    return () => controller.abort()
-  }, [paused, reconnect, busy])
-
-  const isNewEvent = useEffectEvent((id: string) => !id || Number(id) > (run?.revision ?? -1))
-
-  useEffect(() => {
-    if (!streamId) return
-    const path = pathFor(streamId)
-    const source = new EventSource(path + '/events')
-    const controller = new AbortController()
-    const { signal } = controller
-    let retry: ReturnType<typeof setTimeout> | undefined
-    let fetching = false
-    let queued = false
+    if (!id) return
+    const source = new EventSource(pathFor(id) + '/events')
+    let timer: ReturnType<typeof setTimeout> | undefined
     let opened = false
-
-    async function refresh() {
-      if (signal.aborted) return
-      if (fetching) {
-        queued = true
-        return
-      }
-      clearTimeout(retry)
-      fetching = true
-      try {
-        const next = await request<Snapshot>(path, signal)
-        if (signal.aborted) return
-        acceptSnapshot(next)
-        if (source.readyState === EventSource.OPEN) setNotice('')
-      } catch {
-        if (signal.aborted) return
-        setNotice('Could not refresh. Retrying…')
-        retry = setTimeout(refresh, 2000)
-      } finally {
-        fetching = false
-        if (queued) {
-          queued = false
-          void refresh()
-        }
-      }
+    function refresh() {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        void client.invalidateQueries({ queryKey: historyKey })
+      }, 150)
     }
-
+    source.onmessage = ({ lastEventId }) => {
+      const current = client.getQueryData<Snapshot>(runKey(id))
+      if (!lastEventId || Number(lastEventId) > (current?.revision ?? -1)) refresh()
+    }
     source.onopen = () => {
-      if (signal.aborted) return
-      setNotice('')
-      if (opened) setReconnect((n) => n + 1)
-      opened = true
-      void refresh()
-    }
-    source.onmessage = (event) => {
-      if (!signal.aborted && isNewEvent(event.lastEventId)) void refresh()
-    }
-    source.onerror = () => {
-      if (!signal.aborted) setNotice('Reconnecting…')
-    }
-    return () => {
-      controller.abort()
-      clearTimeout(retry)
-      source.close()
-      setNotice('')
-    }
-  }, [streamId, acceptSnapshot])
-
-  function choose(next: Example) {
-    select(next)
-    setRun(null)
-    setExample(next)
-    setError('')
-    setNotice('')
-  }
-
-  function connect(key: string) {
-    return action(
-      (signal) => requestMode(signal, { key: key.trim() }),
-      setMode,
-      'Could not connect to Grok. Check your xAI key and try again.'
-    )
-  }
-
-  function disconnect() {
-    return action((signal) => requestMode(signal, 'disconnect'), setMode, 'Could not disconnect. Try again.')
-  }
-
-  function start(input: z.input<typeof createBody>) {
-    return action(
-      (signal) => request<Snapshot>('/runs', signal, input),
-      (next) => {
-        const selection = input.example ?? null
-        select(selection, next.id)
-        setExample(selection)
-        setRun(next)
+      setReconnecting(undefined)
+      if (opened) {
+        refresh()
+        void client.invalidateQueries({ queryKey: modeKey })
       }
-    )
-  }
+      opened = true
+    }
+    source.onerror = () => setReconnecting(id)
+    return () => {
+      clearTimeout(timer)
+      source.close()
+    }
+  }, [client, id])
+  return id && reconnecting === id ? 'Reconnecting…' : ''
+}
 
-  function update(command: 'resume' | 'cancel', input?: z.input<typeof resumeBody>) {
-    if (!run) return Promise.resolve(false)
-    const path = pathFor(run.id) + '/' + command
-    return action((signal) => request<Snapshot>(path, signal, input ?? {}), acceptSnapshot)
+export function useRun(runId: string | undefined, started: (id: string) => void) {
+  const client = useQueryClient()
+  const mode = useQuery({
+    queryKey: modeKey,
+    queryFn: ({ signal }) => api.get('/mode', { signal }).json(modeSchema),
+    retry: retryRead
+  })
+  const history = useQuery({
+    queryKey: historyKey,
+    queryFn: ({ signal }) => api.get('/runs', { signal }).json<History>(),
+    select: (rows) => rows.toSorted((a, b) => b.updatedAt - a.updatedAt),
+    retry: retryRead
+  })
+  const detail = useQuery({
+    queryKey: runKey(runId),
+    queryFn: runId ? ({ signal }) => api.get(pathFor(runId), { signal }).json<Snapshot>() : skipToken,
+    structuralSharing: (previous, next) =>
+      previous && revision.parse(previous) > revision.parse(next) ? previous : next,
+    retry: retryRead
+  })
+  const run = detail.data ?? null
+  const notice = useRunStream(
+    run?.status === 'completed' || run?.status === 'cancelled' ? undefined : run?.id
+  )
+  const paused = run?.model && run.status === 'paused' ? run.id : undefined
+  useEffect(() => {
+    if (paused) void client.invalidateQueries({ queryKey: modeKey }, { cancelRefetch: false })
+  }, [client, paused])
+
+  const pending = useIsMutating({ mutationKey: writeKey })
+  const key = useRef('')
+  const write = useMutation({
+    mutationKey: [...writeKey, runId],
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
+    mutationFn: async (command: Command) => {
+      try {
+        switch (command.type) {
+          case 'connect': {
+            const secret = key.current
+            key.current = ''
+            return await api.post('/connection', { json: { key: secret } }).json(modeSchema)
+          }
+          case 'disconnect':
+            return await api.delete('/connection').json(modeSchema)
+          case 'start':
+            return await api.post('/runs', { json: command.input }).json<Snapshot>()
+          case 'resume':
+            return await api.post(pathFor(command.id) + '/resume', { json: command.input }).json<Snapshot>()
+          case 'cancel':
+            return await api.post(pathFor(command.id) + '/cancel', { json: {} }).json<Snapshot>()
+        }
+      } catch (error) {
+        if (command.type === 'connect')
+          throw Error('Could not connect to Grok. Check your xAI key and try again.')
+        if (command.type === 'disconnect') throw Error('Could not disconnect. Try again.')
+        if (isHTTPError(error) && error.response.status === 409)
+          throw Error('Check the latest run, connection and limits before trying again.')
+        throw Error('Could not ' + command.type + ' the run. Check run history before trying again.')
+      }
+    },
+    onSuccess: async (result) => {
+      if ('id' in result) {
+        client.setQueryData(runKey(result.id), result)
+        await client.cancelQueries(historyOnly)
+        void client.invalidateQueries(historyOnly)
+      } else {
+        await client.cancelQueries({ queryKey: modeKey })
+        client.setQueryData(modeKey, result)
+      }
+    },
+    onError: (_, command) => {
+      if (command.type === 'connect' || command.type === 'disconnect') return
+      void client.invalidateQueries({ queryKey: historyKey })
+      void client.invalidateQueries({ queryKey: modeKey })
+    }
+  })
+
+  async function submit(command: Command, secret = '') {
+    if (client.isMutating({ mutationKey: writeKey })) return false
+    key.current = secret
+    let accepted = false
+    try {
+      await write.mutateAsync(command, {
+        onSuccess: (result) => {
+          accepted = true
+          if (command.type === 'start' && 'id' in result) started(result.id)
+        }
+      })
+      return accepted
+    } catch {
+      return false
+    }
   }
 
   return {
-    mode,
+    mode: mode.data ?? null,
     run,
-    example,
-    busy,
-    error,
-    notice: notice || modeWarning,
-    choose,
-    connect,
-    disconnect,
-    start,
-    resume: (input: z.input<typeof resumeBody>) => update('resume', input),
-    cancel: () => update('cancel')
+    history: history.data ?? [],
+    busy: mode.isLoading || detail.isLoading || pending > 0,
+    error:
+      write.error?.message ||
+      (detail.isLoadingError && 'Run unavailable') ||
+      (mode.isLoadingError && 'Could not load the connection.') ||
+      '',
+    notice:
+      notice ||
+      (detail.isRefetchError && 'Could not refresh the run.') ||
+      (mode.isRefetchError && 'Could not verify the connection.') ||
+      (history.isError && 'Could not refresh run history.') ||
+      '',
+    connect: (secret: string) => submit({ type: 'connect' }, secret.trim()),
+    disconnect: () => submit({ type: 'disconnect' }),
+    start: (input: Create) => submit({ type: 'start', input }),
+    resume: (input: Resume) => (run ? submit({ type: 'resume', id: run.id, input }) : Promise.resolve(false)),
+    cancel: () => (run ? submit({ type: 'cancel', id: run.id }) : Promise.resolve(false))
   }
 }

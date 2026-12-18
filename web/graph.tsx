@@ -1,12 +1,14 @@
+import { linkVertical } from 'd3-shape'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { select } from 'd3-selection'
 import { zoom, zoomIdentity, type ZoomBehavior } from 'd3-zoom'
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Scan, Workflow } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Status, TaskIcon, type ViewProps } from './tasks'
+import { RoleBadge, Status, TaskIcon, type ViewProps } from './tasks'
 import { enter, layout } from './layout'
 
-const height = 68
+const height = 88
+const edge = linkVertical()
 type Frame = ReturnType<typeof enter>
 type Positions = ReturnType<typeof layout>
 
@@ -65,10 +67,10 @@ export function Graph({ tasks, inspect }: ViewProps) {
     observer.observe(stage.current!)
     return () => observer.disconnect()
   }, [])
-  const width = compact ? 134 : 206
-  const structure = tasks.map((t) => t.id + ':' + (t.parentId ?? '')).join(',')
+  const width = compact ? 144 : 224
+  const structure = JSON.stringify(tasks.map(({ id, parentId }) => ({ id, parentId })))
   const positions = useMemo(
-    () => layout(tasks, compact ? 148 : 262, compact ? 114 : 134),
+    () => layout(JSON.parse(structure), compact ? 156 : 262, compact ? 124 : 138),
     [structure, compact]
   )
   const points = useMotion(positions, replay)
@@ -111,8 +113,8 @@ export function Graph({ tasks, inspect }: ViewProps) {
         (w - (compact ? 18 : 36)) / (max - min + width),
         (h - 104) / (bottom + height)
       )
-      select(node).call(
-        behavior.current!.transform,
+      behavior.current!.transform(
+        select(node),
         zoomIdentity
           .translate(w / 2, h / 2)
           .scale(Math.max(0.025, scale))
@@ -124,33 +126,17 @@ export function Graph({ tasks, inspect }: ViewProps) {
     center()
     return () => observer.disconnect()
   }, [positions, expanded, fit, compact, width])
-  const scaleBy = (k: number) => select(stage.current!).call(behavior.current!.scaleBy, k)
+  const scaleBy = (k: number) => behavior.current!.scaleBy(select(stage.current!), k)
   return (
     <section
       aria-label="Task graph"
+      aria-describedby="graph-help"
       className={'graph' + (expanded ? ' expanded' : '') + (compact ? ' compact' : '')}
     >
-      <div
-        className="stage"
-        ref={stage}
-        tabIndex={0}
-        aria-label="Pan with arrow keys or drag. Use plus and minus to zoom."
-        onKeyDown={(e) => {
-          const pan: Record<string, number[]> = {
-            ArrowLeft: [40, 0],
-            ArrowRight: [-40, 0],
-            ArrowUp: [0, 40],
-            ArrowDown: [0, -40]
-          }
-          if (pan[e.key]) {
-            e.preventDefault()
-            const [x, y] = pan[e.key]
-            select(stage.current!).call(behavior.current!.translateBy, x / camera.k, y / camera.k)
-          }
-          if (e.key === '+' || e.key === '=') scaleBy(1.2)
-          if (e.key === '-') scaleBy(1 / 1.2)
-        }}
-      >
+      <p id="graph-help" className="sr-only">
+        Focus a task and use arrow keys to pan, plus and minus to zoom.
+      </p>
+      <div className="stage" ref={stage}>
         <div
           className="world"
           style={{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.k})` }}
@@ -162,7 +148,7 @@ export function Graph({ tasks, inspect }: ViewProps) {
               if (!a || !b) return null
               const y1 = a.y + (height / 2) * a.scale,
                 y2 = b.y - (height / 2) * b.scale
-              const d = `M${a.x},${y1} C${a.x},${y1 + 46} ${b.x},${y2 - 46} ${b.x},${y2}`
+              const d = edge({ source: [a.x, y1], target: [b.x, y2] })!
               return (
                 <g key={id} opacity={b.opacity}>
                   <path d={d} fill="none" stroke="var(--edge)" strokeWidth="1.6" />
@@ -177,7 +163,24 @@ export function Graph({ tasks, inspect }: ViewProps) {
             const point = points.get(task.id)
             if (!point) return null
             return (
-              <button
+              <Button
+                variant="outline"
+                size="inline"
+                onKeyDown={(e) => {
+                  const pan: Record<string, number[]> = {
+                    ArrowLeft: [40, 0],
+                    ArrowRight: [-40, 0],
+                    ArrowUp: [0, 40],
+                    ArrowDown: [0, -40]
+                  }
+                  if (pan[e.key]) {
+                    e.preventDefault()
+                    const [x, y] = pan[e.key]
+                    behavior.current!.translateBy(select(stage.current!), x / camera.k, y / camera.k)
+                  }
+                  if (e.key === '+' || e.key === '=') scaleBy(1.2)
+                  if (e.key === '-') scaleBy(1 / 1.2)
+                }}
                 key={task.id}
                 className="task"
                 data-child={!!task.parentId}
@@ -193,10 +196,11 @@ export function Graph({ tasks, inspect }: ViewProps) {
               >
                 <TaskIcon task={task} />
                 <span className="min-w-0">
+                  <RoleBadge task={task} />
                   <strong className="block truncate">{task.title}</strong>
-                  {task.node ? <Status task={task} /> : <code>{task.file}</code>}
+                  <Status task={task} />
                 </span>
-              </button>
+              </Button>
             )
           })}
         </div>
@@ -230,9 +234,15 @@ export function Graph({ tasks, inspect }: ViewProps) {
         <Button variant="ghost" size="icon" aria-label="Zoom out" onClick={() => scaleBy(1 / 1.2)}>
           <Minus />
         </Button>
-        <button className="text-xs tabular-nums" title="Reset zoom" onClick={() => scaleBy(1 / camera.k)}>
+        <Button
+          variant="ghost"
+          size="inline"
+          className="text-xs tabular-nums"
+          title="Reset zoom"
+          onClick={() => scaleBy(1 / camera.k)}
+        >
           {Math.round(camera.k * 100)}%
-        </button>
+        </Button>
         <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => scaleBy(1.2)}>
           <Plus />
         </Button>

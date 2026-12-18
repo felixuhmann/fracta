@@ -1,21 +1,40 @@
 import { chromium } from 'playwright'
 import { host } from '../src/server.ts'
-import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
+import { testDatabase } from './test-database.ts'
+import type { Job } from '../src/contracts.ts'
 
+const db = await testDatabase()
+process.env.DATABASE_URL = db.url
 const state = await mkdtemp(join(tmpdir(), 'fracta-browser-'))
 const originalFetch = globalThis.fetch
 const key = 'xai-test-only-never-sent'
 const roles: string[] = []
-const prompt = 'Write a haiku about the Danube.'
-const answer = 'Reeds sway in the dusk.\nVienna lights the river.\nA swan folds its wings.'
-globalThis.fetch = async (url, init) => {
-  if (!String(url).startsWith('https://api.x.ai/')) return originalFetch(url, init)
-  assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + key)
-  if (String(url).endsWith('/language-models'))
+const prompt = 'Prepare a short design proposal'
+const answer =
+  '# Proposal\n\nA quiet reading room.\n\n```svg\n<svg viewBox="0 0 10 10"><title>Room plan</title><path d="M0,0L10,10"/><script>alert(1)</script></svg>\n```'
+const release = Promise.withResolvers<void>()
+const part = { artifact: 'part-notes.md', schema: 'markdown-v1', timeUnit: 'none' }
+const children = [
+  { id: 'research', goal: 'Collect requirements', inputs: [], outputs: [part], checks: ['document'] },
+  {
+    id: 'draft',
+    goal: 'Write the proposal',
+    inputs: [{ ...part, from: 'research' }],
+    outputs: [{ ...part, artifact: 'answer.md' }],
+    checks: ['document']
+  }
+]
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (url.hostname === '127.0.0.1') return originalFetch(input, init)
+  assert.equal(url.origin, 'https://api.x.ai')
+  const request = new Request(input, init)
+  assert.equal(request.headers.get('authorization'), 'Bearer ' + key)
+  if (url.pathname.endsWith('/language-models'))
     return Response.json({
       models: ['grok-a', 'grok-b'].map((id) => ({
         id,
@@ -23,21 +42,28 @@ globalThis.fetch = async (url, init) => {
         output_modalities: ['text']
       }))
     })
-  const request = JSON.parse(String(init?.body))
-  assert.equal(request.model, 'grok-b')
-  assert.ok(!JSON.stringify(request).includes(key))
-  const { role, job } = JSON.parse(request.messages[1].content)
+  const body = await request.json()
+  assert.ok(!JSON.stringify(body).includes(key))
+  const { role, job }: { role: string; job: Job } = JSON.parse(body.messages[1].content)
   roles.push(role)
-  assert.equal(job.task.goal, prompt)
-  assert.equal(job.maxBytes, 5000)
-  if (role === 'worker') assert.equal(job.files['context.txt'], 'Vienna')
-  if (role === 'reviewer') assert.equal(job.candidate.answer, answer)
-  const value =
-    role === 'grader'
-      ? { decision: 'ready', evidence: 'One short poem', estimatedBytes: 80 }
-      : role === 'worker'
-        ? { report: 'Written', files: { 'answer.md': answer } }
-        : { approved: true, evidence: 'Reviewed the poem' }
+  const root = job.task.id === 'root'
+  if (role === 'grader' && root && job.task.goal === prompt) await release.promise
+  let value
+  if (role === 'grader') {
+    value =
+      root && job.task.goal === prompt
+        ? { decision: 'split', evidence: 'Separate research and writing.' }
+        : root && !job.clarifications
+          ? { decision: 'blocked', question: 'Who is the audience?', evidence: 'Need audience.' }
+          : { decision: 'ready', evidence: 'One short document', estimatedBytes: 500 }
+  } else if (role === 'planner') value = { children, coverage: 'Research informs the final proposal.' }
+  else if (role === 'worker') {
+    const research = job.task.id === 'research'
+    value = {
+      report: research ? 'Requirements collected.' : 'Draft ready.',
+      files: { [job.task.outputs[0].artifact]: research ? 'Quiet room' : answer }
+    }
+  } else value = { approved: true, evidence: 'Reviewed and approved.' }
   return Response.json({
     choices: [{ message: { content: JSON.stringify(value) } }],
     usage: { total_tokens: 55, cost_in_usd_ticks: 100_000_000 }
@@ -47,229 +73,205 @@ const app = await host(false, 0, state)
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 850 } })
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(10000)
   const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('pageerror', (e) => {
+    errors.push(e.message)
+    console.error(e.message)
+  })
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(msg.text())
+    if (msg.type() === 'error') {
+      errors.push(msg.text())
+      console.error(msg.text())
+    }
   })
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+  async function centered() {
+    const dialog = page.getByRole('dialog')
+    const rect = (await dialog.boundingBox())!
+    const viewport = page.viewportSize()!
+    assert.ok(Math.abs(rect.x + rect.width / 2 - viewport.width / 2) < 2)
+    assert.ok(Math.abs(rect.y + rect.height / 2 - viewport.height / 2) < 2)
+  }
   const capture = async (name: string) => {
     if (process.env.SCREENSHOTS) await page.screenshot({ path: '.audit/' + name + '.png', fullPage: true })
   }
+  const status = (name: string) => page.locator('#status').getByText(name).waitFor()
   const settled = () =>
     page.waitForFunction(() => {
       const nodes = document.querySelectorAll('.task')
       return nodes.length && [...nodes].every((node) => getComputedStyle(node).opacity === '1')
     })
+  const credentials = async () => {
+    await page.fill('#auth-email', 'tester@example.org')
+    await page.fill('#auth-password', 'test-password-only')
+    await page.click('.auth-page button[type=submit]')
+    await page.locator('#goal').waitFor()
+  }
   await page.goto(app.origin)
-  await page.locator('#mode').getByText('Local simulation').waitFor()
+  await button('Create account').waitFor()
+  await capture('signin')
+  await button('Create account').click()
+  await credentials()
+  await capture('workspace')
+  assert.ok(await page.isDisabled('#start'))
+  await button('Menu').click()
+  await page.locator('[data-slot=sidebar][data-state=collapsed]').waitFor({ state: 'attached' })
+  await page.keyboard.press('Control+b')
+  await page.locator('[data-slot=sidebar][data-state=expanded]').waitFor()
+  await page.fill('#goal', prompt)
+  await button('Reference').click()
+  await page.fill('#context', 'Private background content')
+  await button('Connect Grok').first().click()
+  await page.fill('#key', key)
+  await page.click('#connect')
+  await page.selectOption('#model', 'grok-b')
+  await button('Run guardrails').click()
+  await page.fill('#limit', '0')
+  await button('Save guardrails').click()
+  await page.locator('#limit[aria-invalid=true]').waitFor()
+  await page.fill('#limit', '20')
+  await page.fill('#spending', '1')
+  await button('Save guardrails').click()
+  await capture('prompt')
+  await page.press('#goal', 'Control+Enter')
+  await status('running')
+  await page.locator('.task [data-role=grader]').click()
+  const log = page.getByRole('log')
+  await log.getByText('Turn started.').waitFor()
+  assert.ok(!(await log.innerText()).includes('Private background'))
+  assert.match(page.url(), /runs\/.*task=root/)
+  release.resolve()
+  await log.getByText(/Separate research/).waitFor()
+  await status('completed')
+  await log.getByText('Verified answer.md').waitFor()
+  await centered()
+  await capture('transcript')
+  await button('Close').click()
   await settled()
-  await capture('home')
-  const node = page.locator('.task').filter({ hasText: 'Telemetry' })
+  assert.equal(await page.locator('.task [data-role=worker]').count(), 2)
+  assert.equal(await page.locator('.task [data-role=orchestrator]').count(), 1)
+  const node = page.locator('.task').filter({ hasText: 'Collect requirements' })
   const original = (await node.boundingBox())!
-  const root = (await page.locator('.task').filter({ hasText: 'Mission dashboard' }).boundingBox())!
+  const root = (await page.locator('.task').filter({ hasText: prompt }).boundingBox())!
   assert.ok(original.y > root.y + root.height)
-  await page.locator('.stage').focus()
+  await capture('tree')
+  await node.focus()
   await page.keyboard.press('ArrowRight')
   assert.ok((await node.boundingBox())!.x < original.x)
   await button('Zoom in').click()
   assert.ok((await node.boundingBox())!.width > original.width)
   await button('Fit tree').click()
   await button('Full screen').click()
-  assert.ok(await button('Exit full screen').isVisible())
   await page.keyboard.press('Escape')
   await button('Replay animation').click()
   await page.waitForFunction(() =>
     [...document.querySelectorAll('.task')].some((n) => Number(getComputedStyle(n).opacity) < 0.9)
   )
   await settled()
-  await node.click()
-  await page.getByRole('dialog').getByText('flight.json').waitFor()
-  await page.keyboard.press('Escape')
   await button('Database').click()
+  await page.locator('tbody').waitFor()
   await capture('database')
   await button('Group').click()
-  await page.getByRole('menuitem', { name: 'Parent' }).click()
-  const branch = page.getByRole('button', { name: 'Telemetry 2' })
+  await page.getByRole('menuitem', { name: 'Role' }).click()
+  const branch = page.locator('.group-header button').filter({ hasText: /worker/i })
   await branch.click()
-  assert.equal(await page.locator('tbody td:first-child').count(), 3)
+  assert.equal(await page.locator('tbody td:first-child').count(), 1)
   await branch.click()
-  await button('Parent').first().click()
+  await button('Role').first().click()
   await page.getByRole('menuitem', { name: 'None' }).click()
   await button('Task').click()
-  assert.match(await page.locator('tbody tr').first().innerText(), /Analyze samples/)
-  await page.getByRole('searchbox').fill('samples.json')
+  assert.match(await page.locator('tbody tr').first().innerText(), /Collect requirements/)
+  await page.getByRole('searchbox').fill('part-notes.md')
   assert.equal(await page.locator('tbody tr').count(), 1)
   await page.locator('tbody tr').click()
-  await page.getByRole('dialog').getByText('Parse flight log').waitFor()
-  await page.click('#dismiss')
-  await button('Clear filters and sorting').click()
-  await button('Filter').click()
-  await page.getByRole('menuitem', { name: 'planned' }).click()
-  assert.equal(await page.locator('tbody tr').count(), 5)
-  await page.keyboard.press('Control+k')
-  await page.fill('[aria-label="Search tasks and files"]', 'view.html')
-  await page.locator('[aria-label="Search tasks and files"]').press('Enter')
-  await page.getByRole('dialog').getByText('Display', { exact: true }).waitFor()
-  await page.click('#dismiss')
-  await button('Switch to light theme').click()
-  await button('Graph').click()
-  await settled()
-  await capture('light')
-  await button('Switch to dark theme').click()
-  await page.click('#new')
-  await page.locator('#mode').getByText('Examples only').waitFor()
-  assert.equal(await page.inputValue('#goal'), '')
-  assert.equal(await page.isDisabled('#start'), true)
-  await capture('custom')
-  await page.fill('#goal', prompt)
-  await page.fill('#context', 'Vienna')
-  await button('Connect Grok').click()
-  await page.fill('#key', key)
-  await page.click('#connect')
-  await page.selectOption('#model', 'grok-b')
-  assert.equal(await page.locator('#key').count(), 0)
-  const other = await browser.newContext()
-  assert.equal((await (await other.request.get(app.origin + '/mode')).json()).connected, false)
-  assert.equal(
-    (await other.request.post(app.origin + '/runs', { data: { goal: prompt, model: 'grok-b' } })).status(),
-    409
-  )
-  await other.close()
-  await button('Run guardrails').click()
-  await page.fill('#maxBytes', '5000')
-  await page.fill('#limit', '2')
-  await page.fill('#spending', '0.01')
-  await button('Save guardrails').click()
-  await page.click('#start')
-  await page.locator('#status').getByText('paused').waitFor()
-  assert.deepEqual(roles, ['grader'])
-  assert.match(await page.innerText('#reason'), /Spending threshold/)
-  await page.request.delete(app.origin + '/connection')
+  await log.getByText('Requirements collected.').waitFor()
+  assert.doesNotMatch(await log.innerText(), /Draft ready/)
   await page.reload()
-  await page.locator('#status').getByText('paused').waitFor()
-  assert.equal(await page.isDisabled('#resume button'), true)
-  await button('Connect Grok').click()
-  await page.fill('#key', key)
-  await page.click('#connect')
-  await page.locator('#mode').getByText('Grok connected').waitFor()
-  await button('Run guardrails').click()
-  await page.fill('#spending', '0.05')
-  await button('Save guardrails').click()
-  await page.click('#resume button')
-  await page.locator('#reason').getByText('No session starts remaining').waitFor()
-  assert.deepEqual(roles, ['grader', 'worker'])
-  await button('Run guardrails').click()
-  await page.fill('#limit', '3')
-  await button('Save guardrails').click()
-  await page.click('#resume button')
-  await page.locator('#status').getByText('completed').waitFor()
-  assert.deepEqual(roles, ['grader', 'worker', 'reviewer'])
-  assert.equal(await page.innerText('aside .cost'), '$0.0300')
-  await page.click('#result button')
-  await page.locator('.preview pre').waitFor()
-  assert.equal(await page.innerText('.preview pre'), answer)
-  await page.click('#dismiss')
-  const documentDownload = page.waitForEvent('download')
-  await page.click('#result a')
-  const markdown = await documentDownload
-  assert.equal(markdown.suggestedFilename(), 'answer.md')
-  assert.equal(await readFile(await markdown.path(), 'utf8'), answer)
-  await page.click('#new')
-  await button('Connected').click()
-  await page.click('#disconnect')
-  await page.locator('#mode').getByText('Examples only').waitFor()
-  for (const file of await readdir(state, { recursive: true, withFileTypes: true }))
-    if (file.isFile()) assert.ok(!(await readFile(join(file.parentPath, file.name))).includes(key))
-  await page.click('#mission')
-  await page.getByRole('heading', { name: 'Mission control' }).waitFor()
-  await page.click('#start')
-  await page.locator('#status').getByText('running').waitFor()
-  await page.reload()
-  await page.locator('#status').getByText('completed').waitFor()
-  await settled()
-  assert.equal(await page.locator('.task').count(), 5)
-  await capture('done')
-  await button('Timeline').click()
-  await page.locator('.timeline li').first().waitFor()
-  await button('Database').click()
+  await log.getByText('Requirements collected.').waitFor()
+  await page.getByRole('tab', { name: 'Details' }).click()
+  await button('part-notes.md').click()
+  await page.locator('.document').getByText('Quiet room').waitFor()
+  await button('Close').click()
+  await button('Close').click()
   await button('Filter').click()
   await page.getByRole('menuitem', { name: 'completed' }).click()
-  assert.equal(await page.locator('tbody tr').count(), 5)
-  await page.locator('tbody tr').filter({ hasText: 'Parse flight log' }).click()
-  await button('samples.json').click()
-  await page.locator('.preview pre').waitFor()
-  await page.click('#dismiss')
-  await page.click('#result button')
-  await page.frameLocator('iframe').locator('polyline').waitFor({ state: 'attached' })
-  assert.equal(await page.frameLocator('iframe').locator('dd').first().textContent(), '1860 m')
-  await page.click('#dismiss')
+  assert.equal(await page.locator('tbody tr').count(), 3)
+  await page.keyboard.press('Control+k')
+  await page.fill('[aria-label="Search tasks and files"]', 'Write the proposal')
+  await page.press('[aria-label="Search tasks and files"]', 'Enter')
+  await log.getByText('Draft ready.').waitFor()
+  await page.goBack()
+  await log.waitFor({ state: 'hidden' })
+  await button('Timeline').click()
+  await page.locator('.timeline li').first().waitFor()
+  await button('Graph').click()
+  const count = roles.length
+  await button('Replay run').click()
+  await button('Next step').click()
+  await button('Previous step').click()
+  await page.locator('.task [data-role=grader]').waitFor()
+  await capture('replay')
+  await button('Play recording').click()
+  await status('completed')
+  assert.equal(roles.length, count)
+  await button('Exit replay').click()
+  await button('Preview answer.md').click()
+  const image = page.locator('.document img')
+  await image.waitFor()
+  assert.doesNotMatch(decodeURIComponent((await image.getAttribute('src'))!), /script>/)
+  await page.waitForFunction(
+    () => document.querySelector<HTMLImageElement>('.document img')!.naturalWidth > 0
+  )
+  await button('Close').click()
   const downloading = page.waitForEvent('download')
   await page.click('#result a')
-  const download = await downloading
-  const path = join(state, 'index.html')
-  await download.saveAs(path)
-  await page.context().setOffline(true)
-  await page.goto(pathToFileURL(path).href)
-  assert.deepEqual(await page.locator('dd').allTextContents(), ['1860 m', '20 s'])
-  await page.context().setOffline(false)
-  await page.goto(app.origin)
-  await button('Edit input').click()
-  await page.setInputFiles('#upload-file', {
-    name: 'flight.csv',
-    mimeType: 'text/csv',
-    buffer: Buffer.from('seconds,altitude_m,temp_c\n0,0,20\n10,1110,80\n20,670,44')
-  })
-  await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('1110'))
-  await button('Save input').click()
-  await page.click('#start')
-  await page.locator('#status').getByText('completed').waitFor()
-  await page.click('#result button')
-  const metrics = page.frameLocator('iframe').locator('dd')
-  await metrics.first().waitFor()
-  assert.deepEqual(await metrics.allTextContents(), ['1110 m', 'No alert'])
-  await page.click('#dismiss')
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto(app.origin)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await readFile(await (await downloading).path(), 'utf8'), answer)
+  await button('Switch to light theme').click()
   await settled()
+  await capture('light')
+  await page.click('#new')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await capture('phone')
+  await page.fill('#goal', 'Write a note')
+  await page.click('#start')
+  await status('paused')
+  await page.fill('#answer', 'For designers')
+  await page.click('#submit-answer')
+  await status('completed')
+  await settled()
   assert.equal(await button('Replay animation').isVisible(), false)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await button('Menu').click()
-  await button('Maximum').click()
-  await button('Edit input').click()
-  await page.fill('#source', 'not a number')
-  await button('Save input').click()
-  await page.click('#start')
-  await page.getByRole('alert').getByText('Enter numbers separated by commas or spaces.').waitFor()
-  await button('Edit input').click()
-  await page.fill('#source', '')
-  await button('Save input').click()
-  await page.click('#start')
-  await page.locator('#status').getByText('blocked').waitFor()
-  await page.fill('#answer', '-7, 5, 9')
-  await page.click('#resume button')
-  await page.locator('#status').getByText('completed').waitFor()
-  assert.equal(await page.locator('.task').count(), 1)
-  await page.click('#result button')
-  await page.locator('.preview pre').waitFor()
-  assert.deepEqual(JSON.parse(await page.innerText('.preview pre')), { maximum: 9 })
-  await page.click('#dismiss')
+  await capture('phone-sidebar')
+  await page.getByTitle(prompt, { exact: true }).filter({ visible: true }).first().click()
+  await page.getByRole('heading', { name: prompt }).waitFor()
+  await settled()
+  await capture('phone-tree')
+  await page.locator('.task').first().click()
+  await log.waitFor()
+  await centered()
+  await capture('phone-transcript')
+  await button('Close').click()
   await button('Menu').click()
-  await button('Mission control').click()
-  await page.click('#start')
-  await page.click('#cancel')
-  await page.locator('#status').getByText('cancelled').waitFor()
+  await page.click('.account-menu button')
+  await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  await credentials()
+  await button('Menu').click()
+  await page.locator('aside').getByText(prompt).waitFor()
   assert.deepEqual(errors, [])
   console.log('Browser checks passed')
 } catch (error) {
-  console.error((await browser.contexts()[0]?.pages()[0]?.locator('body').innerText())?.slice(0, 1500), roles)
+  const page = browser.contexts()[0].pages()[0]
+  console.error((await page.locator('body').innerText()).slice(0, 1300), roles)
+  if (process.env.SCREENSHOTS) await page.screenshot({ path: '.audit/failure.png' })
   throw error
 } finally {
+  release.resolve()
   globalThis.fetch = originalFetch
   await browser.close()
   await app.close()
+  await db.close()
   await rm(state, { recursive: true, force: true })
 }

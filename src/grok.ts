@@ -1,6 +1,6 @@
+import { documentGuide } from './document-guide.ts'
 import type { ChannelHandlerArgs, ChannelSession } from '@grok/agent-sdk'
 import { z } from 'zod'
-import { maximumGuide, dashboardGuide, documentGuide } from './example-contracts.ts'
 import { dependencies } from './mission.ts'
 import {
   bytesLimit,
@@ -38,14 +38,13 @@ const listing = z.object({
   )
 })
 
-export function message({ files, role, ...job }: Job) {
-  // Only SDK sessions have web tools, so the xAI path (src/xai.ts) never sees this guide.
-  const guide = job.task.checks.includes('document')
-    ? documentGuide
-    : job.task.checks.includes('maximum')
-      ? maximumGuide
-      : dashboardGuide
-  return JSON.stringify({ role, replySchema: z.toJSONSchema(roleSchema(role, job.task)), job, guide })
+export function message({ files: _files, role, ...job }: Job) {
+  return JSON.stringify({
+    role,
+    replySchema: z.toJSONSchema(roleSchema(role, job.task)),
+    job,
+    guide: documentGuide
+  })
 }
 
 function workspace(job: Job) {

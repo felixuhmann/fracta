@@ -1,203 +1,254 @@
-import * as Dropdown from '@radix-ui/react-dropdown-menu'
-import { useState } from 'react'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  columnFilteringFeature,
+  columnGroupingFeature,
+  columnVisibilityFeature,
+  createColumnHelper,
+  createExpandedRowModel,
+  createFilteredRowModel,
+  createGroupedRowModel,
+  createSortedRowModel,
+  filterFn_equals,
+  filterFn_includesString,
+  flexRender,
+  globalFilteringFeature,
+  rowExpandingFeature,
+  rowSortingFeature,
+  sortFn_text,
+  tableFeatures,
+  useTable
+} from '@tanstack/react-table'
+import { useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
-  ChevronRight,
-  Group,
   Check,
+  ChevronRight,
+  CircleDashed,
   File,
   Filter,
+  Group,
   ListTree,
   Search,
-  CircleDashed,
-  UserRound,
   Type,
+  UserRound,
   X
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Status, TaskIcon, type ViewProps, type Task } from './tasks'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { RoleBadge, Status, TaskIcon, type Task, type ViewProps } from './tasks'
+
+const features = tableFeatures({
+  columnFilteringFeature,
+  globalFilteringFeature,
+  columnVisibilityFeature,
+  columnGroupingFeature,
+  rowExpandingFeature,
+  rowSortingFeature,
+  filteredRowModel: createFilteredRowModel(),
+  groupedRowModel: createGroupedRowModel(),
+  expandedRowModel: createExpandedRowModel(),
+  sortedRowModel: createSortedRowModel()
+})
+const column = createColumnHelper<typeof features, Task>()
+
+function taskColumns(tasks: Task[]) {
+  const titles = new Map(tasks.map((task) => [task.id, task.title]))
+  return column.columns([
+    column.accessor('title', {
+      id: 'Task',
+      header: () => <Type />,
+      cell: ({ row }) => (
+        <Button variant="ghost" size="inline">
+          <TaskIcon task={row.original} />
+          <span className="truncate">{row.original.title}</span>
+        </Button>
+      )
+    }),
+    column.accessor('status', {
+      id: 'Status',
+      header: () => <CircleDashed />,
+      filterFn: filterFn_equals,
+      cell: ({ row }) => <Status task={row.original} />
+    }),
+    column.accessor('role', {
+      id: 'Role',
+      header: () => <UserRound />,
+      cell: ({ row }) => <RoleBadge task={row.original} />
+    }),
+    column.accessor((task) => titles.get(task.parentId ?? ''), {
+      id: 'Parent',
+      header: () => <ListTree />,
+      getGroupingValue: (task) => task.parentId ?? '',
+      cell: ({ getValue }) => getValue() ?? '—'
+    }),
+    column.accessor('file', {
+      id: 'Output',
+      header: () => <File />,
+      cell: ({ getValue }) => getValue() && <code>{getValue()}</code>
+    }),
+    column.accessor((task) => task.dependencies.join(', '), {
+      id: 'Depends on',
+      header: () => <ListTree />,
+      cell: ({ getValue }) => getValue() || '—'
+    }),
+    column.accessor((task) => [task.id, task.goal].join(' '), { id: 'details' })
+  ])
+}
 
 export function Database({ tasks, inspect }: ViewProps) {
-  const byId = new Map(tasks.map((t) => [t.id, t]))
-  const parent = (t: Task) => (t.parentId ? byId.get(t.parentId)?.title : '—')
-  const columns = [
-    { label: 'Task', icon: Type, value: (t: Task) => t.title },
-    { label: 'Status', icon: CircleDashed, value: (t: Task) => t.status },
-    tasks[0]?.node
-      ? { label: 'Role', icon: UserRound, value: (t: Task) => t.node?.role }
-      : { label: 'Parent', icon: ListTree, value: parent },
-    { label: 'Output', icon: File, value: (t: Task) => t.file },
-    { label: 'Depends on', icon: ListTree, value: (t: Task) => t.dependencies.join(', ') }
-  ]
-  const [group, setGroup] = useState('')
-  const [collapsed, setCollapsed] = useState<string[]>([])
   const [query, setQuery] = useState('')
-  const [status, setStatus] = useState('')
-  const [sort, setSort] = useState<{ index: number; descending: boolean }>()
+  const columns = useMemo(() => taskColumns(tasks), [tasks])
+  const table = useTable({
+    features,
+    columns,
+    data: tasks,
+    getRowId: (task) => task.id,
+    initialState: { expanded: true, columnVisibility: { details: false } },
+    state: { globalFilter: query.trim() },
+    globalFilterFn: filterFn_includesString,
+    defaultColumn: { sortFn: sortFn_text },
+    sortDescFirst: false,
+    enableMultiSort: false,
+    groupedColumnMode: false,
+    autoResetExpanded: false
+  })
   const statuses = new Set(tasks.map((task) => task.status))
-  const rows = tasks.filter(
-    (t) =>
-      (!status || t.status === status) &&
-      [t.id, t.goal, ...columns.map((c) => c.value(t))]
-        .join(' ')
-        .toLowerCase()
-        .includes(query.trim().toLowerCase())
-  )
-  if (sort) {
-    const { value } = columns[sort.index]
-    rows.sort((a, b) => (value(a) ?? '').localeCompare(value(b) ?? '') * (sort.descending ? -1 : 1))
-  }
-  const groups = Map.groupBy(rows, (t) =>
-    group === 'Parent' ? (t.parentId ?? '') : group === 'Status' ? t.status : ''
-  )
+  const statusColumn = table.getColumn('Status')!
+  const filter = statusColumn.getFilterValue()
+  const status = typeof filter === 'string' ? filter : ''
+  const group = table.state.grouping[0] ?? ''
+  const headers = table.getLeafHeaders()
+  const count = table.getFilteredRowModel().rows.length
   return (
     <section className="database" aria-label="Task database">
       <div className="flex items-center gap-2 py-3">
-        <label className="table-search">
+        <Label className="table-search">
           <Search />
-          <input
+          <Input
             type="search"
             placeholder="Search tasks"
             aria-label="Search table"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </label>
-        <Dropdown.Root>
-          <Dropdown.Trigger asChild>
+        </Label>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <Button size="sm" variant="outline">
               <Filter />
               {status || 'Filter'}
             </Button>
-          </Dropdown.Trigger>
-          <Dropdown.Portal>
-            <Dropdown.Content align="end" sideOffset={6} className="menu">
-              <Dropdown.Label>Filter by status</Dropdown.Label>
-              {['', ...statuses].map((s) => (
-                <Dropdown.Item key={s} onSelect={() => setStatus(s)}>
-                  {s || 'All statuses'}
-                  {s === status && <Check />}
-                </Dropdown.Item>
-              ))}
-            </Dropdown.Content>
-          </Dropdown.Portal>
-        </Dropdown.Root>
-        <Dropdown.Root>
-          <Dropdown.Trigger asChild>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={6} className="menu">
+            <DropdownMenuLabel>Filter by status</DropdownMenuLabel>
+            {['', ...statuses].map((s) => (
+              <DropdownMenuItem key={s} onSelect={() => statusColumn.setFilterValue(s)}>
+                {s || 'All statuses'}
+                {s === status && <Check />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <Button size="sm" variant="outline">
               <Group />
               {group || 'Group'}
             </Button>
-          </Dropdown.Trigger>
-          <Dropdown.Portal>
-            <Dropdown.Content align="end" sideOffset={6} className="menu">
-              <Dropdown.Label>Group by</Dropdown.Label>
-              {['', 'Parent', 'Status'].map((s) => (
-                <Dropdown.Item
-                  key={s}
-                  onSelect={() => {
-                    setGroup(s)
-                    setCollapsed([])
-                  }}
-                >
-                  {s || 'None'}
-                  {s === group && <Check />}
-                </Dropdown.Item>
-              ))}
-            </Dropdown.Content>
-          </Dropdown.Portal>
-        </Dropdown.Root>
-        {(query || sort || status) && (
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={6} className="menu">
+            <DropdownMenuLabel>Group by</DropdownMenuLabel>
+            {['', 'Parent', 'Status', 'Role'].map((s) => (
+              <DropdownMenuItem
+                key={s}
+                onSelect={() => {
+                  table.setGrouping(s ? [s] : [])
+                  table.resetExpanded()
+                }}
+              >
+                {s || 'None'}
+                {s === group && <Check />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {(query || table.state.sorting.length > 0 || status) && (
           <Button
             variant="ghost"
             size="icon"
             aria-label="Clear filters and sorting"
             onClick={() => {
-              setStatus('')
+              table.resetColumnFilters()
               setQuery('')
-              setSort(undefined)
+              table.resetSorting()
             }}
           >
             <X />
           </Button>
         )}
       </div>
-      <div className="overflow-auto">
-        <table>
-          <thead>
-            <tr>
-              {columns.map(({ label, icon: Icon }, index) => (
-                <th
-                  key={label}
-                  aria-sort={sort?.index === index ? (sort.descending ? 'descending' : 'ascending') : 'none'}
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            {headers.map((header) => {
+              const sort = header.column.getIsSorted()
+              return (
+                <TableHead
+                  key={header.id}
+                  aria-sort={sort === 'asc' ? 'ascending' : sort === 'desc' ? 'descending' : 'none'}
                 >
-                  <button
-                    onClick={() =>
-                      setSort(
-                        sort?.index !== index
-                          ? { index, descending: false }
-                          : sort.descending
-                            ? undefined
-                            : { index, descending: true }
-                      )
-                    }
+                  <Button variant="ghost" size="inline" onClick={header.column.getToggleSortingHandler()}>
+                    <table.FlexRender header={header} />
+                    {header.column.id}
+                    {sort && (sort === 'desc' ? <ArrowDown /> : <ArrowUp />)}
+                  </Button>
+                </TableHead>
+              )
+            })}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {table.getRowModel().rows.map((row) =>
+            row.getIsGrouped() ? (
+              <TableRow key={row.id} className="group-header">
+                <TableHead colSpan={headers.length}>
+                  <Button
+                    variant="ghost"
+                    size="inline"
+                    aria-expanded={row.getIsExpanded()}
+                    onClick={row.getToggleExpandedHandler()}
                   >
-                    <Icon />
-                    {label}
-                    {sort?.index === index && (sort.descending ? <ArrowDown /> : <ArrowUp />)}
-                  </button>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          {[...groups].map(([id, members]) => {
-            const hidden = collapsed.includes(id)
-            return (
-              <tbody key={id}>
-                {group && (
-                  <tr className="group-header">
-                    <th colSpan={columns.length} scope="rowgroup">
-                      <button
-                        aria-expanded={!hidden}
-                        onClick={() =>
-                          setCollapsed(hidden ? collapsed.filter((key) => key !== id) : [...collapsed, id])
-                        }
-                      >
-                        <ChevronRight />
-                        <span className="truncate">
-                          {group === 'Parent' ? (byId.get(id)?.title ?? 'Root task') : id}
-                        </span>{' '}
-                        <span>{members.length}</span>
-                      </button>
-                    </th>
-                  </tr>
-                )}
-                {!hidden &&
-                  members.map((task) => (
-                    <tr key={task.id} onClick={() => inspect(task)}>
-                      <td>
-                        <button>
-                          <TaskIcon task={task} />
-                          <span className="truncate">{task.title}</span>
-                        </button>
-                      </td>
-                      <td>
-                        <Status task={task} />
-                      </td>
-                      <td>{columns[2].value(task) ?? '—'}</td>
-                      <td>{task.file && <code>{task.file}</code>}</td>
-                      <td>{task.dependencies.join(', ') || '—'}</td>
-                    </tr>
-                  ))}
-              </tbody>
+                    <ChevronRight />
+                    <span className="truncate">{row.getValue<string>(group) ?? 'Root task'}</span>{' '}
+                    <span>{row.subRows.length}</span>
+                  </Button>
+                </TableHead>
+              </TableRow>
+            ) : (
+              <TableRow key={row.id} onClick={() => inspect(row.original)}>
+                {row.getVisibleCells().map((cell) => (
+                  <TableCell key={cell.id}>
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </TableCell>
+                ))}
+              </TableRow>
             )
-          })}
-        </table>
-      </div>
-      <p role="status" className="hint py-3">
-        {rows.length ? rows.length + (rows.length === 1 ? ' task' : ' tasks') : 'No matching tasks'}
-      </p>
+          )}
+        </TableBody>
+      </Table>
+      <output className="hint block py-3">
+        {count ? count + (count === 1 ? ' task' : ' tasks') : 'No matching tasks'}
+      </output>
     </section>
   )
 }

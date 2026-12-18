@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
+import { Progress } from '@/components/ui/progress'
+import { lazy, Suspense } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import ky from 'ky'
 import { Download, FileText, ArrowUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Modal } from './modal'
 import { Status, type Output, type Task } from './tasks'
 import type { Snapshot } from './use-run'
-import { markdownWithDrawings } from './lib/markdown'
 
+const Markdown = lazy(() => import('./lib/markdown'))
 function url(run: Snapshot, file: Output) {
   return '/runs/' + encodeURIComponent(run.id) + '/artifacts/' + encodeURIComponent(file.key)
 }
@@ -22,58 +25,29 @@ export function DownloadLink({ run, file }: { run: Snapshot; file: Output }) {
 }
 
 export function Preview({ run, file, close }: { run: Snapshot; file: Output; close: () => void }) {
-  const [data, setData] = useState<string>()
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      const response = await fetch(url(run, file), { signal: controller.signal })
-      if (!response.ok) throw Error('Preview unavailable')
-      const text = await response.text()
-      setData(file.name.endsWith('.json') ? JSON.stringify(JSON.parse(text), null, 2) : text)
-    }
-    load().catch(() => {
-      if (!controller.signal.aborted) setError('Could not load preview.')
-    })
-    return () => controller.abort()
-  }, [run.id, file.key])
+  const { data, error } = useQuery({
+    queryKey: ['artifact', run.id, file.key],
+    queryFn: ({ signal }) => ky.get(url(run, file), { signal, retry: 0 }).text()
+  })
   return (
-    <Dialog title={file.name} onClose={close} wide>
+    <Modal title={file.name} onClose={close} wide>
       <div className="preview">
-        {error ||
-          (data == null ? (
-            'Loading…'
-          ) : file.name.endsWith('.html') ? (
-            <iframe
-              title={file.name}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
-              srcDoc={
-                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\">" +
-                data
-              }
-            />
-          ) : file.name.endsWith('.md') && data.includes('```svg') ? (
-            <iframe
-              title={file.name}
-              sandbox=""
-              referrerPolicy="no-referrer"
-              srcDoc={
-                '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><style>pre{white-space:pre-wrap;font:14px/1.5 system-ui}svg{max-width:100%;height:auto}</style>' +
-                markdownWithDrawings(data)
-              }
-            />
-          ) : (
-            <pre>{data}</pre>
-          ))}
+        {error ? (
+          'Could not load preview.'
+        ) : data == null ? (
+          'Loading…'
+        ) : (
+          <Suspense fallback="Opening document…">
+            <Markdown text={data} />
+          </Suspense>
+        )}
       </div>
       <DownloadLink run={run} file={file} />
-    </Dialog>
+    </Modal>
   )
 }
 
 export function TaskDetails({ task, open }: { task: Task; open: (file: Output) => void }) {
-  const { node } = task
   return (
     <div className="stack">
       <p>{task.goal}</p>
@@ -84,22 +58,12 @@ export function TaskDetails({ task, open }: { task: Task; open: (file: Output) =
         </dd>
         <dt>Task ID</dt>
         <dd>{task.id}</dd>
-        {node?.role && (
-          <>
-            <dt>Role</dt>
-            <dd>{node.role}</dd>
-          </>
-        )}
-        {node && (
-          <>
-            <dt>Revision</dt>
-            <dd>{node.revision}</dd>
-          </>
-        )}
-        {node?.approved != null && (
+        <dt>Revision</dt>
+        <dd>{task.revision}</dd>
+        {task.approved != null && (
           <>
             <dt>Review</dt>
-            <dd>{node.approved ? 'Approved' : 'Not approved'}</dd>
+            <dd>{task.approved ? 'Approved' : 'Not approved'}</dd>
           </>
         )}
         {!!task.dependencies.length && (
@@ -108,25 +72,17 @@ export function TaskDetails({ task, open }: { task: Task; open: (file: Output) =
             <dd>{task.dependencies.join(', ')}</dd>
           </>
         )}
-        {!node && (
-          <>
-            <dt>Example output</dt>
-            <dd>
-              <code>{task.file}</code>
-            </dd>
-          </>
-        )}
       </dl>
-      {node?.evidence && (
+      {task.evidence && (
         <section>
           <h3>Decision</h3>
-          <p>{node.evidence}</p>
+          <p>{task.evidence}</p>
         </section>
       )}
-      {node?.question && (
+      {task.question && (
         <section>
           <h3>Needs input</h3>
-          <p>{node.question}</p>
+          <p>{task.question}</p>
         </section>
       )}
       {!!task.outputs.length && (
@@ -149,7 +105,7 @@ export function Usage({ run }: { run: Snapshot }) {
   return (
     <div className="usage">
       <h3>Session starts</h3>
-      <progress aria-label="Session starts used" value={run.starts} max={run.limits.starts} />
+      <Progress aria-label="Session starts used" value={(100 * run.starts) / run.limits.starts} />
       <dl>
         <dt>Used</dt>
         <dd>
@@ -168,13 +124,13 @@ export function Usage({ run }: { run: Snapshot }) {
   )
 }
 
-export function Timeline({ run }: { run: Snapshot | null }) {
+export function Timeline({ run }: { run: Snapshot }) {
   return (
     <section className="timeline">
       <h2>Event timeline</h2>
-      {!run && <p>Start a run to see planning, review, and worker events here.</p>}
+
       <ol>
-        {run?.events.toReversed().map((event) => (
+        {run.events.toReversed().map((event) => (
           <li key={event.id}>
             <time>{new Date(event.time).toLocaleTimeString('en-GB')}</time>
             {event.message}

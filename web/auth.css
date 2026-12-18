@@ -1,0 +1,112 @@
+.auth-page {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-width: none;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 32px 24px max(32px, 8dvh);
+}
+
+.auth-page form {
+  width: min(100%, 360px);
+  min-width: 0;
+  display: grid;
+  gap: 20px;
+}
+
+.auth-page .brand {
+  justify-content: center;
+  height: auto;
+  font-size: 14px;
+  gap: 10px;
+}
+
+.auth-page .brand svg {
+  width: 27px;
+  height: 27px;
+}
+
+.auth-page h1 {
+  margin: 0 0 10px;
+  font-size: 32px;
+  text-align: center;
+}
+
+.auth-field {
+  display: grid;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.auth-page input {
+  height: 46px;
+  font-weight: 400;
+  border-color: var(--card-border);
+}
+
+.auth-page input:focus {
+  border-color: var(--blue);
+}
+
+.auth-page input[aria-invalid='true'] {
+  border-color: var(--error);
+}
+
+.auth-password {
+  position: relative;
+}
+
+.auth-password input {
+  padding-right: 48px;
+}
+
+.auth-password button {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+}
+
+.auth-page [role='alert'],
+.auth-field .hint {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.auth-page button[type='submit'] {
+  height: 44px;
+  margin-top: 4px;
+}
+
+.auth-switch {
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+}
+
+.auth-switch button {
+  padding-inline: 3px;
+  color: var(--foreground);
+}
+
+.account-menu {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  min-width: 0;
+}
+
+.account-menu .nav-row {
+  min-height: 40px;
+}
+
+.account-menu .nav-row[data-state='open'] {
+  color: var(--foreground);
+}
+
+@media (max-width: 740px) {
+  .auth-page input {
+    font-size: 16px;
+  }
+}

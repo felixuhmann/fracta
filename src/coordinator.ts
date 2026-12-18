@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { reply, type Driver, type Files, type Outcome, type Session, type TurnEvent } from './contracts.ts'
-import { assemble, verify, view } from './delivery.ts'
+import { verify } from './delivery.ts'
 import { createBody, resumeBody, limits, inputFiles, defaults } from './mission.ts'
 import {
   binding,
@@ -9,10 +9,13 @@ import {
   counts,
   descendants,
   digest,
+  isPrivate,
   lineage,
   log,
   newRun,
+  publicText,
   snapshot,
+  trace,
   type Attempt,
   type Node,
   type Run
@@ -60,6 +63,18 @@ export class Coordinator {
     if (!run || owner !== run.owner) throw new RequestError('Run unavailable', 404)
     return run
   }
+  list(owner: string) {
+    return [...this.runs.values()]
+      .filter((run) => run.owner === owner)
+      .map((run) => ({
+        id: run.id,
+        goal: run.nodes.root.task.goal,
+        status: run.status,
+        revision: run.revision,
+        updatedAt: run.events.at(-1)!.time
+      }))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+  }
   get(owner: string, id: string) {
     return structuredClone(
       snapshot(
@@ -93,6 +108,7 @@ export class Coordinator {
   }
   async restore() {
     for (const run of await this.store.load()) {
+      if (!run.nodes.root.task.checks.includes('document')) continue
       run.limits = { ...defaults, ...run.limits }
       this.runs.set(run.id, run)
       this.order = Math.max(
@@ -110,6 +126,7 @@ export class Coordinator {
             run.nodes[a.job.task.id].status = 'paused'
             pause(
               run,
+              a.job,
               'Interrupted xAI request. Reconnect and confirm a retry in Resolution. The previous request may have been billed.'
             )
           }
@@ -139,7 +156,7 @@ export class Coordinator {
       run.reason = undefined
       for (const a of run.attempts) if (a.phase !== 'finished') a.revoked = true
       for (const n of Object.values(run.nodes)) if (n.status !== 'completed') n.status = 'cancelled'
-      log(run, 'Cancelled')
+      log(run, 'Cancelled', trace(run.nodes.root, 'orchestrator', 'notice', 'Run cancelled.'))
     })
     return this.get(owner, id)
   }
@@ -180,31 +197,34 @@ export class Coordinator {
         return
       }
       const blocked = nodes.filter((n) => n.status === 'blocked')
+      const message = 'Resumed with revision ' + input.revision
       if (blocked.length) {
-        const files = inputFiles(run.nodes.root.task, input)
-        if (!blocked.some((n) => binding(run, n).missing.some((name) => files[name as keyof Files])))
+        const files = inputFiles(run.nodes.root.task, { context: input.resolution })
+        if (!blocked.some((n) => binding(run, n).missing.some((name) => files[name])))
           throw new RequestError('Supply the missing source')
         Object.assign(run.sources, files)
         for (const n of blocked)
           if (!binding(run, n).missing.length) {
+            log(run, message, trace(n, 'user', 'reply', 'Provided the missing input.'))
             n.revision++
             schedule(n, 'grader', this.next())
           }
       } else if (run.status !== 'paused' || (!input.resolution && isDeepStrictEqual(updated, run.limits))) {
         throw new RequestError('Provide an explicit resolution or change a limit')
+      } else {
+        const target = nodes.find((n) => n.status === 'paused') ?? run.nodes.root
+        const text = input.resolution ? publicText(run, input.resolution) : 'Updated the run limits.'
+        log(run, message, trace(target, 'user', 'reply', text))
+        if (input.resolution) (run.clarifications ??= []).push(input.resolution)
       }
       run.limits = updated
       run.status = 'running'
       run.reason = undefined
-      if (input.resolution && run.nodes.root.task.checks.includes('document'))
-        (run.clarifications ??= []).push(input.resolution)
       for (const n of nodes.filter((n) => n.status === 'paused')) {
         n.retries = 0
         if (n.role !== 'reviewer') n.revision++
-        if (!run.clarifications) n.feedback = [n.feedback, input.resolution].filter(Boolean).join(' ')
         schedule(n, n.role!, this.next())
       }
-      log(run, 'Resumed with revision ' + input.revision)
     })
     return this.get(owner, id)
   }
@@ -253,23 +273,23 @@ export class Coordinator {
           const problem = checkProposal(run, n)
           if (problem) {
             n.status = 'paused'
-            pause(run, problem)
+            pause(run, n, problem)
             continue
           }
         } catch (error) {
           n.status = 'paused'
           n.role = 'planner'
-          pause(run, (error as Error).message)
+          pause(run, n, publicText(run, (error as Error).message))
           continue
         }
       }
       const { remaining, cost } = counts(run)
       if (remaining <= 0) {
-        pause(run, 'No session starts remaining')
+        pause(run, n, 'No session starts remaining')
         continue
       }
       if (run.limits.spending != null && (cost == null || cost >= run.limits.spending)) {
-        pause(run, cost == null ? 'Cost estimate unavailable' : 'Spending threshold reached')
+        pause(run, n, cost == null ? 'Cost estimate unavailable' : 'Spending threshold reached')
         continue
       }
       const { files, bindings, missing } = binding(run, n)
@@ -336,7 +356,7 @@ export class Coordinator {
           a.revoked = true
           const n = run.nodes[a.job.task.id]
           n.status = 'paused'
-          pause(run, n.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
+          pause(run, n, n.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
         }),
       Math.max(0, a.deadline - Date.now())
     )
@@ -345,7 +365,7 @@ export class Coordinator {
   private uncertain(run: Run, a: Attempt) {
     a.phase = 'uncertain'
     clearTimeout(this.timers.get(a))
-    pause(run, 'Uncertain admission for ' + a.job.task.id + '. Reservation held.')
+    pause(run, a.job, 'Uncertain admission for ' + a.job.task.id + '. Reservation held.')
   }
   private async start(run: Run, a: Attempt) {
     this.arm(run, a)
@@ -362,7 +382,7 @@ export class Coordinator {
       if (!a.revoked && a.deadline <= Date.now()) {
         a.revoked = true
         run.nodes[a.job.task.id].status = 'paused'
-        pause(run, a.job.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
+        pause(run, a.job, a.job.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
       }
       if (a.phase === 'opening' || a.phase === 'uncertain') a.phase = 'queued'
       if (!a.revoked) run.nodes[a.job.task.id].status = a.phase === 'running' ? 'running' : 'queued'
@@ -374,17 +394,23 @@ export class Coordinator {
         if (e.index <= a.index || a.phase === 'finished') return
         a.index = e.index
         a.turnId = e.turnId ?? a.turnId
+        if (a.revoked) return
         if (e.type === 'tool') {
           a.tool = true
-          log(run, a.job.task.id + ' · tool activity')
-        } else if (!a.revoked) {
-          if (e.type === 'started') {
+          log(run, a.job.task.id + ' · tool activity', trace(a.job, a.job.role, 'tool', 'Requested a tool.'))
+        } else {
+          const started = e.type === 'started' && a.phase !== 'running'
+          if (started) {
             a.phase = 'running'
             a.deadline = Date.now() + (this.timeout ?? run.limits.turnSeconds * 1000)
             this.arm(run, a)
           }
           run.nodes[a.job.task.id].status = a.phase === 'running' ? 'running' : 'queued'
-          log(run, a.job.task.id + ' · ' + a.job.role + ' ' + a.phase)
+          log(
+            run,
+            a.job.task.id + ' · ' + a.job.role + ' ' + a.phase,
+            started ? trace(a.job, a.job.role, 'start', 'Turn started.') : undefined
+          )
         }
       })
     let outcome: Outcome
@@ -413,7 +439,7 @@ export class Coordinator {
       const n = run.nodes[a.job.task.id]
       if (outcome.status === 'cancelled') {
         n.status = 'paused'
-        pause(run, n.task.id + ' interrupted')
+        pause(run, n, n.task.id + ' interrupted')
         return
       }
       try {
@@ -422,12 +448,17 @@ export class Coordinator {
         await this.apply(run, n, a, outcome)
       } catch (error) {
         n.feedback = (error as Error).message
+        const reason = publicText(run, n.feedback)
         if (n.retries++ < run.limits.retries) {
-          log(run, n.task.id + ' retry. ' + n.feedback)
+          log(
+            run,
+            n.task.id + ' retry. ' + reason,
+            trace(n, 'orchestrator', 'notice', 'Retrying the ' + a.job.role + '. ' + reason)
+          )
           schedule(n, a.job.role, this.next())
         } else {
           n.status = 'paused'
-          pause(run, n.task.id + ' repeated failure. ' + n.feedback)
+          pause(run, n, n.task.id + ' repeated failure. ' + reason)
         }
       }
     })
@@ -438,24 +469,31 @@ export class Coordinator {
     switch (role) {
       case 'grader': {
         const grade = reply(role, outcome.text)
-        n.evidence = grade.evidence
+        n.evidence = publicText(run, grade.evidence)
         n.retries = 0
-        log(run, n.task.id + ' · ' + grade.decision + '. ' + grade.evidence)
         const { missing } = binding(run, n)
+        const question = grade.decision === 'blocked' ? publicText(run, grade.question) : ''
+        const summary = grade.decision + '. ' + n.evidence
+        log(
+          run,
+          n.task.id + ' · ' + summary,
+          trace(n, role, 'reply', question ? summary + ' ' + question : summary)
+        )
         if (missing.length) {
           n.status = 'blocked'
-          n.question = grade.decision === 'blocked' ? grade.question : 'Supply ' + missing.join(', ')
+          n.question = question || 'Supply ' + missing.join(', ')
+          if (!question) log(run, n.question, trace(n, 'orchestrator', 'notice', n.question))
           return
         }
         if (grade.decision === 'blocked') {
           n.status = 'paused'
-          pause(run, grade.question)
+          pause(run, n, question, 'Paused for clarification.')
           return
         }
         const split = grade.decision === 'split' || grade.estimatedBytes > run.limits.maxBytes
         if (split && lineage(run, n).length > run.limits.depth) {
           n.status = 'paused'
-          pause(run, n.task.id + ' needs a split at the depth limit')
+          pause(run, n, n.task.id + ' needs a split at the depth limit')
           return
         }
         if (!split) {
@@ -470,6 +508,14 @@ export class Coordinator {
       }
       case 'planner': {
         const plan = reply(role, outcome.text)
+        for (const child of plan.children) {
+          const names = [child.id, ...child.outputs.map((o) => o.artifact)]
+          if (names.some((name) => isPrivate(run, name)))
+            throw Error('Use public task IDs and artifact names')
+        }
+        const ids = plan.children.map((child) => child.id).join(', ')
+        const coverage = publicText(run, plan.coverage)
+        log(run, n.task.id + ' proposed ' + ids, trace(n, role, 'reply', 'Proposed ' + ids + '. ' + coverage))
         n.proposal = plan.children
         n.retries = 0
         try {
@@ -478,7 +524,7 @@ export class Coordinator {
             n.status = 'paused'
             n.role = 'reviewer'
             n.feedback = plan.coverage
-            pause(run, limit)
+            pause(run, n, limit)
             return
           }
         } catch (error) {
@@ -491,54 +537,56 @@ export class Coordinator {
       }
       case 'reviewer': {
         const review = reply(role, outcome.text)
+        const decision = review.approved ? 'Approved' : 'Rejected'
+        const evidence = publicText(run, review.evidence)
+        const summary = decision + (n.candidate ? ' the answer. ' : ' the split. ') + evidence
+        log(run, n.task.id + ' review. ' + summary, trace(n, role, 'reply', summary))
         if (n.candidate) {
           const candidate = n.candidate
           if (!review.approved) {
             n.candidate = undefined
-            correct(run, n, 'worker', review.evidence, this.next())
+            correct(run, n, 'worker', review.evidence, this.next(), true)
           } else {
-            log(run, 'Answer review passed. ' + review.evidence)
             await this.publish(run, n, { 'answer.md': candidate.answer }, candidate.sessionId)
             n.candidate = undefined
           }
           return
         }
-        if (!review.approved) correct(run, n, 'planner', review.evidence, this.next())
+        if (!review.approved) correct(run, n, 'planner', review.evidence, this.next(), true)
         else {
           try {
             const problem = checkProposal(run, n)
             if (problem) {
               n.status = 'paused'
-              pause(run, problem)
+              pause(run, n, problem)
               return
             }
           } catch (error) {
             correct(run, n, 'planner', (error as Error).message, this.next())
             return
           }
-          log(run, n.task.id + ' review. ' + review.evidence)
           approve(run, n, this.next)
           await this.assembleReady(run, n)
         }
         return
       }
       case 'worker': {
-        reply(role, outcome.text)
+        const { report } = reply(role, outcome.text)
         const current = binding(run, n)
         if (!current.ready || !isDeepStrictEqual(a.bindings, current.bindings)) {
           schedule(n, 'grader', this.next())
           return
         }
         try {
-          const html = outcome.files['index.html']
           if (Object.values(outcome.files).reduce((sum, s) => sum + Buffer.byteLength(s), 0) > a.job.maxBytes)
             throw Error('Worker exceeded byte limit')
-          if (html?.startsWith(view)) outcome.files['index.html'] = assemble(view, html.slice(view.length))
-          verify(n.task, outcome.files, run.sources)
+          verify(n.task, outcome.files)
         } catch (error) {
           correct(run, n, 'worker', (error as Error).message, this.next())
           return
         }
+        const text = publicText(run, report, { ...a.job.files, ...outcome.files })
+        log(run, n.task.id + ' · worker report', trace(n, role, 'reply', text))
         if (n.task.outputs.some((o) => o.artifact === 'answer.md')) {
           n.candidate = { answer: outcome.files['answer.md'], sessionId: a.sessionId }
           n.retries = 0
@@ -554,15 +602,10 @@ export class Coordinator {
     const outputs = n.task.outputs.map(({ artifact: name }) => {
       const content = files[name]!
       const hash = digest(content)
-      const mime = name.endsWith('.md')
-        ? 'text/markdown'
-        : name.endsWith('.html')
-          ? 'text/html'
-          : 'application/json'
       return {
         key: [run.id, n.task.id, n.revision, name, hash].join('.'),
         content,
-        mime,
+        mime: 'text/markdown',
         name,
         digest: hash,
         nodeId: n.task.id,
@@ -579,7 +622,8 @@ export class Coordinator {
     n.outputs = outputs
     n.status = 'completed'
     n.role = undefined
-    log(run, n.task.id + ' verified ' + outputs.map((o) => o.name).join(', '))
+    const names = outputs.map((o) => o.name).join(', ')
+    log(run, n.task.id + ' verified ' + names, trace(n, 'orchestrator', 'notice', 'Verified ' + names))
     if (!n.parentId) {
       run.status = 'completed'
       run.reason = undefined
@@ -597,13 +641,11 @@ export class Coordinator {
       parts.some((c) => c.status !== 'completed')
     )
       return
-    const assembled: Files = {}
-    for (const child of parts)
-      for (const output of child.outputs) assembled[output.name as keyof Files] = output.content
+    const name = parent.task.outputs[0].artifact
+    const output = parts.flatMap((child) => child.outputs).find((file) => file.name === name)
+    const assembled = output ? { [name]: output.content } : {}
     try {
-      if (parent.task.checks.includes('dashboard'))
-        assembled['index.html'] = assemble(assembled['view.html']!, assembled['flight.json']!)
-      verify(parent.task, assembled, run.sources)
+      verify(parent.task, assembled)
       await this.publish(run, parent, assembled)
     } catch (error) {
       parent.approved = false

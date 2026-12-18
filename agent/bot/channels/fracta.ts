@@ -9,55 +9,44 @@ import {
 import { z } from 'zod'
 import { Coordinator, RequestError } from '../../../src/coordinator.ts'
 import { Connections } from '../../../src/connections.ts'
-import { FixtureDriver } from '../../../src/fixture.ts'
 import { GrokDriver } from '../../../src/grok.ts'
 import { createBody, resumeBody } from '../../../src/mission.ts'
 import type { Run } from '../../../src/state.ts'
 
+import { database } from '../../../src/database.ts'
+import { storage } from '../../../src/run-store.ts'
+import { providerRecorder, recordingDriver } from '../../../src/recording.ts'
+let db: ReturnType<typeof database>
 let connections: Connections
 let services: ChannelStartArgs
 let startup: Promise<Coordinator> | undefined
 async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
   const live = req.headers.get('x-fracta-mode') === 'live'
-  connections = new Connections(live)
+  db = database()
+  connections = new Connections(live, providerRecorder(db))
   const sdk = new GrokDriver(
     {
       send: (message, options) => services.send(message, { ...options, auth }),
-      getSession: services.getSession,
-      callTool: services.callTool,
+      getSession: (id) => services.getSession(id),
+      callTool: (...args) => services.callTool(...args),
       artifacts: services.artifacts
     },
     new URL(req.url).origin,
     req.headers.get('authorization')!.slice(7)
   )
-  const fixture = new FixtureDriver()
-  const files = services.host.files
-  const scope = { scope: 'deployment' } as const
-  const coordinator = new Coordinator(
-    {
-      open: (job, admission) =>
-        admission.model
-          ? connections.open(job, admission)
-          : live
-            ? sdk.open(job)
-            : fixture.open(job, admission),
+  const coordinator: Coordinator = new Coordinator(
+    recordingDriver(db, {
+      open: (job, admission) => {
+        if (admission.model) return connections.open(job, admission)
+        if (!live) throw new RequestError('Connect a Grok API key to start a run.')
+        return sdk.open(job)
+      },
       recover: (job, id, admission) =>
-        admission?.model ? Promise.resolve(null) : live ? sdk.recover(job, id) : fixture.recover(job, id),
+        admission?.model || !live ? Promise.resolve(null) : sdk.recover(job, id),
       publish: (output) =>
         sdk.publish(output.sessionId?.startsWith('local-') ? { ...output, sessionId: undefined } : output)
-    },
-    {
-      async load() {
-        const runs: Run[] = []
-        for (const entry of await files.list('runs/', scope)) {
-          runs.push(JSON.parse((await files.read(entry.path, scope))!))
-        }
-        return runs
-      },
-      async save(run) {
-        await files.write('runs/' + run.id + '.json', JSON.stringify(run), scope)
-      }
-    },
+    }),
+    storage(db, live, (run) => coordinator.get(run.owner, run.id)),
     undefined,
     (p) => services.waitUntil(p)
   )
@@ -108,8 +97,6 @@ function handle(action: Action) {
       if (error instanceof RequestError)
         return Response.json({ error: error.message }, { status: error.status })
       if (error instanceof z.ZodError) return Response.json({ error: 'Invalid request' }, { status: 400 })
-      if (error instanceof Error && /^(Expected|Choose|Seconds|CSV exceeds)/.test(error.message))
-        return Response.json({ error: error.message }, { status: 400 })
       console.error('Channel error', error instanceof Error ? error.name : 'Unknown')
       return Response.json({ error: 'The channel could not process the request' }, { status: 500 })
     }
@@ -120,7 +107,18 @@ export default defineChannel({
   onStart(args) {
     services = args
   },
-  onStop() {
+  events: {
+    '*': async (event) => {
+      const { sessionId, index } = event
+      await db.sessionEvent.upsert({
+        where: { sessionId_index: { sessionId, index } },
+        create: { sessionId, index, event: z.json().parse(event)! },
+        update: {}
+      })
+    }
+  },
+  async onStop() {
+    await db?.$disconnect()
     startup = undefined
   },
   routes: [
@@ -131,12 +129,12 @@ export default defineChannel({
       handler: handle((_, owner, _id, a) => connections.connect(owner, (a.body as { key: string }).key))
     }),
     DELETE('/connection', { querySchema, handler: handle((_, owner) => connections.disconnect(owner)) }),
+    GET('/runs', { querySchema, handler: handle((c, owner) => c.list(owner)) }),
     POST('/runs', {
       bodySchema: createBody,
       handler: handle((c, owner, _, a) => {
         const input = createBody.parse(a.body)
-        const custom = !input.example && input.csv === undefined && !input.numbers
-        const model = custom ? connections.select(owner, input.model) : undefined
+        const model = connections.select(owner, input.model)
         return c.create(owner, { ...input, model })
       })
     }),

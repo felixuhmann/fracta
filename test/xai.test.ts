@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test, type TestContext } from 'node:test'
 import { z } from 'zod'
-import { bytesLimit, responses, type Job } from '../src/contracts.ts'
+import { bytesLimit, roleSchema, type Job } from '../src/contracts.ts'
 import { complete, listModels } from '../src/xai.ts'
 
 const key = 'fake-secret-key'
@@ -120,10 +120,7 @@ test('decision roles use the runtime policy and their contracts, with candidate 
     assert.equal(system.content, policy)
     const prompt = JSON.parse(user.content)
     assert.equal(prompt.role, role)
-    if (role === 'planner') {
-      assert.doesNotMatch(raw, /flight.json|maximum|dashboard/)
-      assert.match(raw, /markdown-v1/)
-    } else assert.deepEqual(prompt.replySchema, z.toJSONSchema(responses[role]))
+    assert.deepEqual(prompt.replySchema, z.toJSONSchema(roleSchema(role, job.task)))
     if (role === 'reviewer') {
       assert.deepEqual(prompt.job.candidate, candidate)
       assert.deepEqual(prompt.job.files, { 'context.txt': 'The sea' })
@@ -140,7 +137,7 @@ test('invalid output declarations and missing or oversized inputs fail before an
     [],
     [output, output],
     [{ ...output, artifact: '../answer.md' }],
-    [{ ...output, artifact: 'view.html' }]
+    [{ ...output, artifact: 'context.txt' }]
   ]) {
     assert.equal((await run({ ...job, task: { ...job.task, outputs } })).status, 'failed')
   }

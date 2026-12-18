@@ -1,76 +1,161 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import type { Job, Role, Contract, Files, Publication, Usage } from './contracts.ts'
-import { dependencies, initialTask, inputFiles, createBody } from './mission.ts'
+import { contract, type Contract, type Files } from './contracts.ts'
+import { dependencies, initialTask, inputFiles, createBody, ranges } from './mission.ts'
 
-type NodeStatus =
-  | 'ready'
-  | 'opening'
-  | 'queued'
-  | 'running'
-  | 'blocked'
-  | 'waiting for input'
-  | 'assembling'
-  | 'completed'
-  | 'cancelled'
-  | 'paused'
-export type Node = {
-  task: Contract
-  candidate?: { answer: string; sessionId?: string }
-  parentId?: string
-  revision: number
-  corrections: number
-  retries: number
-  status: NodeStatus
-  role?: Role
-  order: number
-  approved?: boolean
-  proposal?: Contract[]
-  evidence?: string
-  feedback?: string
-  question?: string
-  outputs: Publication[]
-}
-export type Attempt = {
-  order: number
-  job: Job
-  phase: 'opening' | 'queued' | 'running' | 'uncertain' | 'finished'
-  sessionId?: string
-  turnId?: string
-  index: number
-  deadline: number
-  usage?: Usage
-  revoked?: boolean
-  tool?: boolean
-  bindings: Record<string, string>
-}
-export type Run = {
-  id: string
-  owner: string
-  model?: string
-  clarifications?: string[]
-  revision: number
-  status: 'running' | 'blocked' | 'paused' | 'completed' | 'cancelled'
-  reason?: string
-  limits: z.infer<typeof createBody>['limits']
-  sources: Files
-  nodes: Record<string, Node>
-  attempts: Attempt[]
-  history: {
-    task: Contract
-    revision: number
-    outputs: Publication[]
-    proposal?: Contract[]
-    reason: string
-  }[]
-  events: { id: number; message: string; time: number }[]
-}
+const role = z.enum(['grader', 'planner', 'reviewer', 'worker'])
+const text = z.string().optional()
+const files = z.record(z.string(), z.string())
+const proposal = z.array(contract).optional()
+const publication = z.object({
+  key: z.string(),
+  name: z.string(),
+  content: z.string(),
+  mime: z.string(),
+  runId: z.string(),
+  nodeId: z.string(),
+  revision: z.int(),
+  digest: z.string(),
+  sessionId: text
+})
+const job = z.object({
+  title: z.string(),
+  role,
+  task: contract,
+  revision: z.int(),
+  candidate: z.object({ goal: z.string(), answer: z.string(), context: text }).optional(),
+  children: proposal,
+  evidence: text,
+  feedback: text,
+  files,
+  missing: z.array(z.string()),
+  reference: text,
+  clarifications: z.array(z.string()).optional(),
+  turnSeconds: z.int().optional(),
+  maxBytes: z.int()
+})
+const taskNode = z.object({
+  task: contract,
+  candidate: z.object({ answer: z.string(), sessionId: text }).optional(),
+  parentId: text,
+  revision: z.int(),
+  corrections: z.int(),
+  retries: z.int(),
+  status: z.enum([
+    'ready',
+    'opening',
+    'queued',
+    'running',
+    'blocked',
+    'waiting for input',
+    'assembling',
+    'completed',
+    'cancelled',
+    'paused'
+  ]),
+  role: role.optional(),
+  order: z.int(),
+  approved: z.boolean().optional(),
+  proposal,
+  evidence: text,
+  feedback: text,
+  question: text,
+  outputs: z.array(publication)
+})
+const attempt = z.object({
+  order: z.int(),
+  job,
+  phase: z.enum(['opening', 'queued', 'running', 'uncertain', 'finished']),
+  sessionId: text,
+  turnId: text,
+  index: z.int(),
+  deadline: z.number(),
+  usage: z.object({ tokens: z.number(), cost: z.number().nullable() }).optional(),
+  revoked: z.boolean().optional(),
+  tool: z.boolean().optional(),
+  bindings: files
+})
+const traceSchema = z.object({
+  nodeId: z.string(),
+  revision: z.int(),
+  role: role.or(z.enum(['orchestrator', 'user'])),
+  kind: z.enum(['start', 'tool', 'reply', 'notice']),
+  text: z.string()
+})
+export const runSchema = z.object({
+  id: z.uuid(),
+  owner: z.string(),
+  model: text,
+  clarifications: z.array(z.string()).optional(),
+  revision: z.int(),
+  status: z.enum(['running', 'blocked', 'paused', 'completed', 'cancelled']),
+  reason: text,
+  limits: ranges,
+  sources: files,
+  nodes: z.record(z.string(), taskNode),
+  attempts: z.array(attempt),
+  history: z.array(
+    z.object({
+      task: contract,
+      revision: z.int(),
+      outputs: z.array(publication),
+      proposal,
+      reason: z.string()
+    })
+  ),
+  events: z.array(
+    z.object({ id: z.int(), message: z.string(), time: z.number(), trace: traceSchema.optional() })
+  )
+})
+export type Run = z.infer<typeof runSchema>
+export type Node = z.infer<typeof taskNode>
+export type Attempt = z.infer<typeof attempt>
+export type Trace = z.infer<typeof traceSchema>
 export function digest(bytes: string) {
   return createHash('sha256').update(bytes).digest('hex')
 }
-export function log(run: Run, message: string) {
-  run.events.push({ id: ++run.revision, message, time: Date.now() })
+export function trace(
+  source: Pick<Node, 'task' | 'revision'>,
+  role: Trace['role'],
+  kind: Trace['kind'],
+  text: string
+): Trace {
+  return { nodeId: source.task.id, revision: source.revision, role, kind, text }
+}
+export function log(run: Run, message: string, trace?: Trace) {
+  run.events.push({ id: ++run.revision, message, time: Date.now(), ...(trace && { trace }) })
+}
+
+const credentials =
+  /\b(?:xai-|sk-|gh[pousr]_|bearer\s+)|(?:api[_ -]?key|password|token|secret|session[_ -]?id)\s*["']?\s*[:=]|-----BEGIN .*PRIVATE KEY/i
+const privateFields = /<think(?:ing)?>|"(?:job|files|candidate|reasoning|turnId|sessionId)"\s*:/i
+export function isPrivate(run: Run, value: string, files: Files = {}) {
+  function echoes(content?: string) {
+    if (!content) return false
+    const privateText = content.trim()
+    return (
+      value === privateText ||
+      (privateText.length >= 4 && value.includes(privateText)) ||
+      (value.length >= 12 && privateText.includes(value))
+    )
+  }
+  return (
+    credentials.test(value) ||
+    privateFields.test(value) ||
+    (run.owner.length >= 16 && value.includes(run.owner)) ||
+    Object.values(run.sources).some(echoes) ||
+    Object.values(files).some(echoes) ||
+    run.attempts.some(
+      (a) => echoes(a.job.candidate?.answer) || echoes(a.sessionId) || echoes(a.turnId) || echoes(a.job.title)
+    )
+  )
+}
+export function publicText(run: Run, value: string, files?: Files) {
+  const text = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
+  if (!text || isPrivate(run, value, files) || (text !== value && isPrivate(run, text, files)))
+    return '[Details withheld]'
+  return text.length > 600 ? text.slice(0, 599) + '…' : text
 }
 export function node(task: Contract, order: number, parentId?: string): Node {
   return {
@@ -132,7 +217,7 @@ export function snapshot(run: Run, queue: Attempt[]) {
       return {
         id: n.task.id,
         parentId: n.parentId,
-        goal: n.task.goal,
+        goal: n.parentId && isPrivate(run, n.task.goal) ? '[Details withheld]' : n.task.goal,
         status: n.status,
         role: n.role,
         revision: n.revision,
@@ -175,25 +260,17 @@ export function binding(run: Run, n: Node) {
   return { files, bindings, ready, missing }
 }
 
-export function firstPass(nodes: number, splits: number) {
-  return 2 * nodes + splits
-}
 export function minimumRemaining(run: Run, parent: Node, proposed: Contract[]) {
   const old = descendants(run, parent)
   const outside = Object.values(run.nodes).filter((n) => n !== parent && !old.includes(n))
   let total = parent.role === 'reviewer' && parent.status === 'running' ? 0 : 1
-  if (
-    run.nodes.root.task.checks.includes('document') &&
-    !outside.some((n) => n.candidate || n.outputs.some((o) => o.name === 'answer.md'))
-  )
-    total++
+  if (!outside.some((n) => n.candidate || n.outputs.some((o) => o.name === 'answer.md'))) total++
   for (const n of outside) {
     const admitted = ['opening', 'running', 'queued'].includes(n.status)
     if (n.role === 'grader') total += admitted ? 1 : 2
     if (n.role === 'worker' && !admitted) total++
     if (n.role === 'planner') total += (admitted ? 1 : 2) + 4
-    if (n.role === 'reviewer')
-      total += (admitted ? 0 : 1) + (n.candidate ? 0 : firstPass(n.proposal!.length, 0))
+    if (n.role === 'reviewer') total += (admitted ? 0 : 1) + (n.candidate ? 0 : 2 * n.proposal!.length)
   }
   for (const task of proposed) {
     const current = old.find((n) => n.task.id === task.id)
