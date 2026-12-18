@@ -76,6 +76,10 @@ const attempt = z.object({
   tool: z.boolean().optional(),
   bindings: files
 })
+const progress = z.union([
+  z.object({ startId: z.int().positive(), thinking: z.literal(true) }),
+  z.object({ startId: z.int().positive(), bytes: z.int().positive() })
+])
 const traceSchema = z.object({
   nodeId: z.string(),
   revision: z.int(),
@@ -105,7 +109,13 @@ export const runSchema = z.object({
     })
   ),
   events: z.array(
-    z.object({ id: z.int(), message: z.string(), time: z.number(), trace: traceSchema.optional() })
+    z.object({
+      id: z.int(),
+      message: z.string(),
+      time: z.number(),
+      trace: traceSchema.optional(),
+      progress: progress.optional()
+    })
   )
 })
 export type Run = z.infer<typeof runSchema>
@@ -123,13 +133,17 @@ export function trace(
 ): Trace {
   return { nodeId: source.task.id, revision: source.revision, role, kind, text }
 }
-export function log(run: Run, message: string, trace?: Trace) {
-  run.events.push({ id: ++run.revision, message, time: Date.now(), ...(trace && { trace }) })
+export function log(run: Run, message: string, detail?: Trace | z.infer<typeof progress>) {
+  const event = { id: ++run.revision, message, time: Date.now() }
+  const payload = detail && ('startId' in detail ? { progress: detail } : { trace: detail })
+  run.events.push({ ...event, ...payload })
+  return event.id
 }
 
 const credentials =
   /\b(?:xai-|sk-|gh[pousr]_|bearer\s+)|(?:api[_ -]?key|password|token|secret|session[_ -]?id)\s*["']?\s*[:=]|-----BEGIN .*PRIVATE KEY/i
-const privateFields = /<think(?:ing)?>|"(?:job|files|candidate|reasoning|turnId|sessionId)"\s*:/i
+const privateFields =
+  /<think(?:ing)?>|"(?:job|files|candidate|reference|reasoning(?:_content)?|choices|messages|turnId|sessionId)"\s*:/i
 export function isPrivate(run: Run, value: string, files: Files = {}) {
   function echoes(content?: string) {
     if (!content) return false

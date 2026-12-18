@@ -82,8 +82,10 @@ export type Job = {
 export type Usage = { tokens: number; cost: number | null }
 export type ToolAction =
   'search the web' | 'open a web page' | 'list files' | 'read a file' | 'write a file' | 'edit a file'
+export type OutputActivity = { type: 'thinking' } | { type: 'progress'; bytes: number }
+export type OutputProgress = (activity: OutputActivity) => Promise<void>
 export type TurnEvent = { index: number; turnId?: string } & (
-  { type: 'queued' | 'started' } | { type: 'tool'; actions?: ToolAction[] }
+  { type: 'queued' | 'started' } | { type: 'tool'; actions?: ToolAction[] } | OutputActivity
 )
 export type Outcome = {
   status: 'completed' | 'failed' | 'cancelled'

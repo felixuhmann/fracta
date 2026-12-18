@@ -47,10 +47,17 @@ export class Connections {
   async open(job: Job, admission: Admission) {
     const { owner, model, running } = admission
     const account = this.accounts.get(owner)
-    return this.queue.submit(running, async (signal) => {
+    return this.queue.submit(running, async (signal, progress) => {
       if (!account || account.cancel.signal.aborted || !model || !account.models.includes(model))
         return { status: 'cancelled', text: '', files: {} }
-      return complete(account.key, model, job, AbortSignal.any([signal, account.cancel.signal]), this.record)
+      return complete(
+        account.key,
+        model,
+        job,
+        AbortSignal.any([signal, account.cancel.signal]),
+        this.record,
+        progress
+      )
     })
   }
 }

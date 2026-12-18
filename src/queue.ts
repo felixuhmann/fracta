@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Outcome, Session } from './contracts.ts'
+import type { Outcome, OutputProgress, Session } from './contracts.ts'
 
 const interrupted: Outcome = { status: 'cancelled', text: '', files: {} }
 
@@ -12,7 +12,10 @@ export class TurnQueue {
       this.pending.shift()!.start()
     }
   }
-  submit(limit: number, execute: (signal: AbortSignal) => Promise<Outcome>): Session {
+  submit(
+    limit: number,
+    execute: (signal: AbortSignal, progress: OutputProgress) => Promise<Outcome>
+  ): Session {
     const id = 'local-' + randomUUID()
     const controller = new AbortController()
     const ready = Promise.withResolvers<void>()
@@ -37,9 +40,9 @@ export class TurnQueue {
         if (!admitted) return interrupted
         try {
           if (controller.signal.aborted) return interrupted
-          await emit({ index, type: 'started', turnId: id })
+          await emit({ index: index++, type: 'started', turnId: id })
           if (controller.signal.aborted) return interrupted
-          return await execute(controller.signal)
+          return await execute(controller.signal, (activity) => emit({ ...activity, index: index++ }))
         } catch {
           return { status: 'failed', text: '', files: {} }
         } finally {
