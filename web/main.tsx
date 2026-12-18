@@ -282,6 +282,7 @@ function Workspace({
                 <output id="status" className="status" data-status={run.status}>
                   {run.status}
                 </output>
+                {!replaying && current && <ExportTrace current={current} recording={recording} />}
               </div>
               <h1 className="run-title">{run.goal}</h1>
               {paused && !local && !replaying && (
@@ -332,7 +333,6 @@ function Workspace({
                     Cancel run
                   </Button>
                 )}
-                {!replaying && current && <ExportTrace current={current} recording={recording} />}
               </div>
               <div className="workspace">
                 <AsyncView key={view} name={view}>
