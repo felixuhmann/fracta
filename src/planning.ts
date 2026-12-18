@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { documentChild, type Role } from './contracts.ts'
+import { documentChild, type Grade, type Role } from './contracts.ts'
 import { validateSplit } from './graph.ts'
 import {
   binding,
@@ -15,6 +15,16 @@ import {
   type Run,
   type Node
 } from './state.ts'
+
+export function splitReason(grade: Grade, limits: Run['limits']) {
+  if (grade.decision !== 'ready') return
+  if (grade.workstreams.length > 1)
+    return 'Independent work needs separate checks. ' + grade.workstreams.join(', ')
+  if (grade.estimatedSeconds > limits.turnSeconds)
+    return `Estimated time of ${grade.estimatedSeconds}s exceeds the ${limits.turnSeconds}s turn limit.`
+  if (grade.estimatedBytes > limits.maxBytes)
+    return `Estimated output of ${grade.estimatedBytes} bytes exceeds the ${limits.maxBytes} byte limit.`
+}
 
 export function pause(run: Run, n: Pick<Node, 'task' | 'revision'>, reason: string, notice = reason) {
   if (run.status === 'cancelled') return

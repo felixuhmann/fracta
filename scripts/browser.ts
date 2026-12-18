@@ -52,10 +52,22 @@ globalThis.fetch = async (input, init) => {
   if (role === 'grader') {
     value =
       root && job.task.goal === prompt
-        ? { decision: 'split', evidence: 'Separate research and writing.' }
+        ? {
+            decision: 'ready',
+            evidence: 'One short proposal.',
+            workstreams: ['Collect requirements', 'Design the solution'],
+            estimatedSeconds: 100,
+            estimatedBytes: 500
+          }
         : root && !job.clarifications
           ? { decision: 'blocked', question: 'Who is the audience?', evidence: 'Need audience.' }
-          : { decision: 'ready', evidence: 'One short document', estimatedBytes: 500 }
+          : {
+              decision: 'ready',
+              workstreams: ['Draft the document'],
+              estimatedSeconds: 30,
+              evidence: 'One short document',
+              estimatedBytes: 500
+            }
   } else if (role === 'planner') value = { children, coverage: 'Research informs the final proposal.' }
   else if (role === 'worker') {
     const research = job.task.id === 'research'
@@ -142,7 +154,7 @@ try {
   assert.ok(!(await log.innerText()).includes('Private background'))
   assert.match(page.url(), /runs\/.*task=root/)
   release.resolve()
-  await log.getByText(/Separate research/).waitFor()
+  await log.getByText(/Splitting the task.*Collect requirements.*Design the solution/).waitFor()
   await status('completed')
   await log.getByText('Verified answer.md').waitFor()
   await centered()

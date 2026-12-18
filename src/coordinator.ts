@@ -20,10 +20,37 @@ import {
   type Node,
   type Run
 } from './state.ts'
-import { approve, checkProposal, correct, pause, ready, reopen, revoke, schedule } from './planning.ts'
+import {
+  approve,
+  checkProposal,
+  correct,
+  pause,
+  ready,
+  reopen,
+  revoke,
+  schedule,
+  splitReason
+} from './planning.ts'
 
 function admission(run: Run) {
   return { owner: run.owner, model: run.model, running: run.limits.running }
+}
+function regradeTimeout(n: Node, seconds: number) {
+  n.role = 'grader'
+  n.evidence = undefined
+  n.feedback = [`The worker timed out after ${seconds}s. Reassess the work before retrying.`, n.feedback]
+    .filter(Boolean)
+    .join(' ')
+}
+function expire(run: Run, a: Attempt) {
+  a.revoked = true
+  const n = run.nodes[a.job.task.id]
+  n.status = 'paused'
+  const reason = n.task.id + ' ' + a.phase + ' timed out. Resume explicitly.'
+  if (a.phase === 'running' && a.job.role === 'worker') {
+    regradeTimeout(n, a.job.turnSeconds ?? run.limits.turnSeconds)
+    pause(run, n, reason + ' The grader will reassess the work on resume.')
+  } else pause(run, n, reason)
 }
 export interface Storage {
   load(): Promise<Run[]>
@@ -110,6 +137,14 @@ export class Coordinator {
     for (const run of await this.store.load()) {
       if (!run.nodes.root.task.checks.includes('document')) continue
       run.limits = { ...defaults, ...run.limits }
+      for (const n of Object.values(run.nodes)) {
+        if (
+          n.status === 'paused' &&
+          n.role === 'worker' &&
+          run.reason === n.task.id + ' running timed out. Resume explicitly.'
+        )
+          regradeTimeout(n, run.limits.turnSeconds)
+      }
       this.runs.set(run.id, run)
       this.order = Math.max(
         this.order,
@@ -353,10 +388,7 @@ export class Coordinator {
             this.arm(run, a)
             return
           }
-          a.revoked = true
-          const n = run.nodes[a.job.task.id]
-          n.status = 'paused'
-          pause(run, n, n.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
+          expire(run, a)
         }),
       Math.max(0, a.deadline - Date.now())
     )
@@ -379,11 +411,7 @@ export class Coordinator {
     this.sessions.set(a, session)
     await this.write(() => {
       a.sessionId = session.id
-      if (!a.revoked && a.deadline <= Date.now()) {
-        a.revoked = true
-        run.nodes[a.job.task.id].status = 'paused'
-        pause(run, a.job, a.job.task.id + ' ' + a.phase + ' timed out. Resume explicitly.')
-      }
+      if (!a.revoked && a.deadline <= Date.now()) expire(run, a)
       if (a.phase === 'opening' || a.phase === 'uncertain') a.phase = 'queued'
       if (!a.revoked) run.nodes[a.job.task.id].status = a.phase === 'running' ? 'running' : 'queued'
       log(run, a.job.task.id + ' · ' + a.job.role + ' admitted')
@@ -490,7 +518,13 @@ export class Coordinator {
           pause(run, n, question, 'Paused for clarification.')
           return
         }
-        const split = grade.decision === 'split' || grade.estimatedBytes > run.limits.maxBytes
+        const override = splitReason(grade, run.limits)
+        if (override) {
+          n.evidence = publicText(run, override)
+          const notice = 'Splitting the task. ' + n.evidence
+          log(run, n.task.id + ' · ' + notice, trace(n, 'orchestrator', 'notice', notice))
+        }
+        const split = grade.decision === 'split' || !!override
         if (split && lineage(run, n).length > run.limits.depth) {
           n.status = 'paused'
           pause(run, n, n.task.id + ' needs a split at the depth limit')

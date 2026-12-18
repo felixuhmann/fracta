@@ -27,7 +27,13 @@ export const contract = z.strictObject({
 export type Contract = z.infer<typeof contract>
 export const responses = {
   grader: z.discriminatedUnion('decision', [
-    z.strictObject({ decision: z.literal('ready'), evidence: reason, estimatedBytes: z.int().positive() }),
+    z.strictObject({
+      decision: z.literal('ready'),
+      evidence: reason,
+      workstreams: z.array(z.string().trim().min(1).max(160)).min(1).max(32),
+      estimatedSeconds: z.int().positive(),
+      estimatedBytes: z.int().positive()
+    }),
     z.strictObject({ decision: z.literal('split'), evidence: reason }),
     z.strictObject({ decision: z.literal('blocked'), evidence: reason, question: reason })
   ]),
@@ -35,6 +41,7 @@ export const responses = {
   reviewer: z.strictObject({ approved: z.boolean(), evidence: reason }),
   worker: z.strictObject({ report: reason })
 }
+export type Grade = z.output<typeof responses.grader>
 const markdown = file.extend({
   artifact: z.union([z.literal('answer.md'), part]),
   schema: z.literal('markdown-v1'),
