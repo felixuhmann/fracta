@@ -3,7 +3,6 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ranges } from '../src/mission'
 import { Input } from '@/components/ui/input'
-import { bytesLimit } from '../src/defaults'
 import { type FormEvent } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -12,23 +11,21 @@ import type { Snapshot, useRun } from './use-run'
 type Controller = ReturnType<typeof useRun>
 type Limits = Snapshot['limits']
 
-const fields: Record<keyof Limits, [string, number, number | null, string]> = {
-  starts: ['Session starts', 1, 200, 'Total attempts across all roles, including retries.'],
-  nodes: ['Tasks', 1, 60, 'Total tasks including the root.'],
-  depth: ['Split depth', 0, 8, 'Levels below the root. Zero prevents splits.'],
-  revisions: ['Revisions', 0, 10, 'Automatic corrections per task.'],
-  maxBytes: ['Output bytes', 1, bytesLimit, 'Combined file size per worker attempt.'],
+const fields: Record<keyof Limits, [string, string]> = {
+  starts: ['Session starts', 'Total attempts across all roles, including retries.'],
+  nodes: ['Tasks', 'Total tasks including the root.'],
+  depth: ['Split depth', 'Levels below the root. Zero prevents splits.'],
+  revisions: ['Revisions', 'Automatic corrections per task.'],
+  maxBytes: ['Output bytes', 'Combined file size per worker attempt.'],
   spending: [
     'Spend (USD)',
-    0,
-    null,
     'Pause at this cost or when cost is unknown. Pending work can still incur charges.'
   ],
-  running: ['Running', 1, 8, 'Concurrent turns. The live SDK allows two across runs.'],
-  outstanding: ['Outstanding', 1, 16, 'Sessions opening, queued or running across runs.'],
-  queueSeconds: ['Queue time (s)', 1, 1800, 'Time to open a session and wait in the queue.'],
-  turnSeconds: ['Turn time (s)', 1, 1800, 'Time per model turn.'],
-  retries: ['Retries', 0, 5, 'Extra attempts after a retryable failure.']
+  running: ['Running', 'Concurrent turns. The live SDK allows two across runs.'],
+  outstanding: ['Outstanding', 'Sessions opening, queued or running across runs.'],
+  queueSeconds: ['Queue time (s)', 'Time to open a session and wait in the queue.'],
+  turnSeconds: ['Turn time (s)', 'Time per model turn.'],
+  retries: ['Retries', 'Extra attempts after a retryable failure.']
 }
 
 export function Guardrails({ limits, save }: { limits: Limits; save: (value: Limits) => void }) {
@@ -51,7 +48,8 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
   return (
     <form noValidate onSubmit={submit}>
       {names.map((key) => {
-        const [label, min, max, hint] = fields[key]
+        const [label, hint] = fields[key]
+        const range = key === 'spending' ? null : ranges.shape[key]
         const spending = key === 'spending'
         return (
           <Label key={key} className="setting">
@@ -70,8 +68,8 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
               aria-invalid={!!errors[key]}
               type="number"
               step={spending ? 'any' : 1}
-              min={min}
-              max={max ?? undefined}
+              min={range?.minValue ?? 0}
+              max={range?.maxValue ?? undefined}
               required={!spending}
               placeholder={spending ? 'No cap' : undefined}
             />
@@ -79,7 +77,7 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
               <small role="alert" className="col-span-2">
                 {spending
                   ? 'Enter an amount greater than zero or leave it blank for no cap.'
-                  : `Enter a whole number from ${min} to ${max}.`}
+                  : `Enter a whole number from ${range?.minValue} to ${range?.maxValue}.`}
               </small>
             )}
           </Label>
