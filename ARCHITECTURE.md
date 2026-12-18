@@ -1,12 +1,14 @@
 # Fracta architecture
 
-**Draft · 18 December 2026** · [Grok Agent SDK](https://docs.grok.com/build/agents-window/agent-sdk) · TypeScript
+**Revised plan · 18 December 2026** · [Grok Agent SDK](https://docs.grok.com/build/agents-window/agent-sdk) · TypeScript
 
 Fracta answers one question at every node in a project tree.
 
 > Can one agent finish this task in one session, given these inputs and checks?
 
 A yes creates a leaf. A no prompts a split. A missing input pauses that branch. The user should be able to see why each decision happened, inspect the result of any leaf and open the finished build.
+
+Use the [Grok Agent SDK][sdk] for execution, queuing, storage and testing. Fracta decides what can run, what counts as success and what must change after a failure. The [meeting and SDK review](docs/plan-review.md) records the evidence behind these choices.
 
 ## The first demo
 
@@ -28,34 +30,46 @@ The display worker can start alongside the parser using a tiny fixture. The anal
 
 ## Runtime
 
-Use one local Node.js service for the coordinator, a small browser UI and a separate Grok Agent SDK process. Keep the task tree in memory for the demo. Append safe events and immutable output files to a local run directory so the UI can replay a run.
+Run one local Node.js process. Embed the SDK with [`serve()`][config] in single-agent mode. Put the TypeScript coordinator behind a [custom channel][channels] at `bot/channels/fracta.ts`. Keep the UI on a separate origin from the private SDK routes. The UI server forwards only Fracta requests and authorized downloads. Keep the SDK on loopback with a server-held bearer token.
 
 ```text
-Browser ── goal / cancel ──► Fracta coordinator ── HTTP ──► Grok Agent SDK
-        ◄── tree events ───       │      ▲       ◄── NDJSON ── fresh sessions
-                                 │      │
-                                 ▼      │
-                          artifacts and checks
+Browser ─── goal, inputs, resume, cancel ──► Fracta channel
+        ◄── safe events, verified files ───        │
+                                                   ▼
+                                      TypeScript coordinator
+                                      ├─ grade, split, review
+                                      ├─ resolve conflicts
+                                      └─ verify and publish
+                                            │          ▲
+                              eligible work │          │ events and results
+                                            ▼          │
+                                      Grok Agent SDK
+                                      FIFO queue · sessions · artifacts
 ```
 
-**Fracta owns recursion.** The SDK lets a model call specialists with the `task` tool, but [nested subagent directories are ignored](https://docs.grok.com/build/agents-window/agent-sdk/reference/subagents). A queue in TypeScript can grow branches to different depths, enforce review before descent and stop spending when a run hits its limits. Each role below gets a fresh SDK session with its own instructions and inputs. A session never launches the next one.
+| Use from Grok | Keep in Fracta |
+| --- | --- |
+| Typed routes, authentication, `send()`, session lookup, completion, interruption and replay | Task identity, admission rules, revision history and recovery |
+| Agent-wide FIFO turn queue and usage reports | Dependency readiness, run budgets and deadlines |
+| Sandboxed workspaces, direct file tools, durable host files, typed artifacts and downloads | Input selection, immutable versions, trusted checks and safe assembly |
+| Playground, traces, hooks and evals | Sanitized tree, explanations, progress and final verification |
 
-| Role | Receives | Returns |
-| --- | --- | --- |
-| Grader | Task, available input contracts, checks, session limits | `ready`, `split` or `blocked`, with a short reason |
-| Planner | Task, grader feedback and parent constraints | Children with inputs, owners, outputs, dependencies and checks |
-| Reviewer | Parent requirements and all proposed siblings | Approval or specific conflicting contracts and missing requirements |
-| Worker | One leaf, agreed interfaces and only its declared inputs | Named artifact contents and a brief completion report |
-
-The coordinator assembles outputs using a fixed recipe for the demo. A general integration agent can wait until we have evidence that the recipe is too restrictive.
+Grok supports [specialist delegation][subagents] and its [underlying SDK][nested] permits children and grandchildren. A logical Fracta node may need several independent decisions. Give each role attempt a fresh session and keep native `task` off so every start passes the same review and budget rules. No worker can launch its own reviewer. Fixed assembly and deterministic checks consume no model turns.
 
 ## Planning and execution
 
-1. **Grade the root and each accepted child.** A ready task has a bounded deliverable, known input sources, a checkable result and a credible path to completion in one session. A promised dependency can be known but still pending. Ask for clarification when a required source is unknown.
-2. **Split only when needed.** Ask for independent pieces with explicit handoffs. Reject duplicate output owners, unknown references, dependency cycles and children that just restate the parent. A child may expose an output through its parent.
-3. **Review each split before descending.** A separate session checks coverage, interface compatibility, units and assumptions. Return objections to the planner for that node. Freeze the approved contracts before grading its children.
-4. **Schedule ready leaves.** A node's parent describes scope. Its dependency edges describe execution order. Start a worker when its required artifacts have passed checks. A branch publishes its promised outputs only after its children and its own checks pass.
-5. **Verify and recover.** Validate returned files and run trusted checks. Send failures to the immediate parent with the failed assertion and actual result. Revise only the affected work. Recheck siblings on contract changes, invalidate consumers of changed outputs and ignore results from stale revisions. Escalate unresolved conflicts one parent at a time. A failed root pauses for the user.
+| Role | Receives | Required result |
+| --- | --- | --- |
+| Grader | Task, input sources, checks and session limits | `ready`, `split` or `blocked`, with evidence |
+| Planner | Task, grader evidence, parent constraints and any objections | At least two distinct children, output owners, inputs, interfaces and checks |
+| Reviewer | Parent requirements and all proposed sibling contracts | Approval of that exact revision or specific conflicts and missing requirements |
+| Worker | One approved leaf, declared inputs and acceptance checks | Named output files and a short completion report |
+
+1. **Grade the root and each accepted child.** A ready task names a deliverable, known input sources, a trusted check and a reason it fits one turn within time and output limits. A maximum over three numbers qualifies. Work that exceeds one worker’s output limit and can be divided requires a split. An unknown source blocks the branch and produces a concrete question. A known source that has yet to publish allows grading, while execution waits.
+2. **Validate each proposed split.** Require coverage of the parent goal and explicit schemas and units for handoffs. Derive dependencies from producers. Reject duplicate ownership, unresolved references, cycles including those through parent exports, unrecognized checks and children that merely restate the parent. Check depth, node count and remaining starts before accepting a proposal.
+3. **Review before descent.** A fresh reviewer checks sibling compatibility, coverage and assumptions. Freeze the approved contract versions together. No proposed child can be graded or executed before approval. Other approved branches can advance independently.
+4. **Release work when inputs pass.** Bind each required artifact to a validated version. The display needs the agreed schema and a fixture. The analysis worker needs real samples. Recheck the bindings immediately before dispatch and again before publication.
+5. **Verify upwards.** A branch publishes its promised outputs after its children and its own checks pass. At the root, independently compare the finished artifact with the original goal and source data. Route any failed check through [conflict resolution](#conflict-resolution).
 
 ### A leaf contract
 
@@ -65,23 +79,55 @@ The coordinator assembles outputs using a fixed recipe for the demo. A general i
   "parentId": "telemetry",
   "revision": 1,
   "goal": "Keep the samples and compute the peak altitude and first heat alert.",
-  "inputs": [{ "from": "parse", "artifact": "samples.json" }],
-  "outputs": ["flight.json"],
+  "inputs": [{ "from": "parse", "artifact": "samples.json", "schema": "samples-v1", "timeUnit": "s" }],
+  "outputs": [{ "artifact": "flight.json", "schema": "flight-v1", "timeUnit": "s" }],
   "checks": ["flight-schema", "peak-matches-samples", "first-temp-above-80"]
 }
 ```
 
-Derive dependencies from input producers. Resolve each input to a validated artifact version before dispatch. The coordinator maps check names to trusted functions. Model output cannot introduce shell commands. For the demo, `flight.json` contains `samples`, `peak_m` and `first_alert_s` (null if absent). The view reads that data from an embedded JSON element named `flight`.
+The coordinator resolves check names to trusted functions and records input digests on each attempt. Model output cannot introduce commands. For the demo, `flight.json` contains `samples`, `peak_m` and `first_alert_s` (null if absent). The assembler embeds the verified data in a JSON element named `flight`.
 
-**Proposed starting limits** — Two concurrent sessions, root depth zero, maximum depth three, 12 nodes and 24 total session starts per run, including repairs. Allow one revision per node and 90 seconds per turn. Reserve capacity before dispatch. On a limit, pause with the unmet condition and preserve completed work. A depth limit never implies a task is ready. Track usage and estimated cost separately from these limits.
+## Session queue and limits
+
+**Fracta decides eligibility. Grok queues admitted turns.** Keep pending roles in the task tree. A missing approval, unresolved conflict or pending artifact costs no session. When work becomes eligible, submit it in readiness order. Use one SDK mount with [`maxRunningTurns: 2`][config] across all roles. Grok runs two turns concurrently and queues excess turns in arrival order. Show `waiting for input`, `ready`, `queued` and `running` separately.
+
+| Default | Enforcement |
+| --- | --- |
+| **40 session starts per run** | Count all role attempts including rejected plans, repairs, re-grades, retries and admitted turns cancelled while queued. Replaying a session or reading a file is free of starts. |
+| **2 running turns** | Grok enforces this across sessions. Submit at most four outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
+| **12 nodes, depth 3** | Root is depth zero. Count the current proposed tree including the root. Preserve replaced revisions in history. A limit never makes a task ready. |
+| **1 revision per node** | Charge a rejected split to its planner node and a failed output to its leaf. Keep stable node identities and revision counters through replans. Pause for a decision if a second correction would be needed. |
+| **90 seconds per running turn** | Start at `turn.started`. Give admission and queueing a separate 90-second deadline from dispatch. On expiry, stop the attempt and report the phase that timed out. |
+
+For a successful first pass with `N` nodes and `S` splits, budget `N` grades, `S` plans, `S` reviews and `N − S` workers. That totals **`2N + S`**. Each split adds at least two edges, so `2S ≤ N − 1`. At 12 nodes there are at most five splits, giving **29 starts and 11 spare**. The five-node dashboard needs 12. Repairs and retries share the spare capacity. A run may still pause if several branches need work.
+
+- Serialize admissions in the coordinator. Reserve one start against a unique run, node, revision, role and attempt before `send()`. Convert the reservation to a counted start on admission. Release only confirmed non-starts. Hold ambiguous reservations until reconciled.
+- Before expanding a split, account for all spent and reserved starts plus the minimum remaining roles across the proposed tree. Count each role once. Assume ungraded children can be leaves and recompute on each split. Pause if the total would exceed 40. With the default budget, refuse start 41. Preserve completed work and report the shortfall.
+- Record usage once per turn and reconcile against the SDK [cost endpoint][http]. Show missing costs as unknown. Support an optional run spending threshold. When configured, pause new dispatch if estimates are unavailable or the threshold is reached. Already admitted work can incur further cost. Verify the account’s grant and measure a full run with a repair before choosing a dollar default.
+
+## Conflict resolution
+
+Record the failed requirement, expected and actual values, affected nodes and contract versions. Give the responsible planner that evidence and only the relevant contracts.
+
+| Trigger | Decision owner | Action |
+| --- | --- | --- |
+| Proposed siblings disagree or omit a requirement | Planner for that split | Reject the proposal, revise it and repeat validation and independent review before releasing children. |
+| One worker fails a check within an unchanged interface | Immediate parent | Increment the affected leaf’s revision and return the failed assertion to that worker in a fresh attempt. Preserve valid siblings. A failed root leaf uses the same correction allowance under the coordinator. |
+| Two branches need a shared interface changed | Lowest common ancestor owning both contracts | Freeze affected producers and downstream consumers. Reopen the shared split, revise the interface and submit all siblings for independent review. Escalate further only if the fix changes an enclosing contract. |
+| Required source is missing | User through the blocked node | Ask for the named input. Validate the response, version it and re-grade the affected task. Unrelated branches continue. |
+| Correction allowance exhausted or root conflict unresolved | User through the run | Pause with the conflicting requirements, attempted fixes and last valid outputs. Require an explicit resolution or budget change before resuming. |
+
+**Example.** Telemetry promises seconds while Display expects milliseconds. Reject the root split before either child is graded. If a parser later writes milliseconds despite agreeing to seconds, repair just the parser. If both branches must adopt a new time unit, their shared owner is the root. It must approve a revised plan through a fresh review.
+
+For a malformed response or failed turn, allow one retry of the same role with the error attached, subject to the same start budget. Pause on repeated failure. A timeout requires explicit resume. For a semantic failure, use the revision rules above.
+
+On reopening, revoke publication rights for affected attempts immediately. Withdraw pending work and request stops for queued or running attempts. After approval, re-grade changed task contracts and re-run consumers whose bound inputs or interfaces changed, including transitive consumers. Keep unaffected artifacts. Ignore late results for superseded attempts, but count their usage. Recheck the assembled root before marking the run complete.
 
 ## Grok integration
 
-Use [`@grok/agent-sdk`](https://docs.grok.com/build/agents-window/agent-sdk/quickstart). It provides the `agent-sdk` CLI, TypeScript agent definitions, Markdown instructions and a local session server. The [standalone `grok -p` CLI](https://docs.x.ai/build/cli/headless-scripting) handles one-off prompts. The [lower-level Grok Build TypeScript SDK](https://docs.grok.com/build/agents-window/sdk/typescript) uses `@cursor/sdk`. Fracta only needs the Agent SDK for this design.
-
 ### First local experiment
 
-These are setup steps for implementation. The repository currently contains the plan only. Use Node.js 22.13 or newer and a Grok Build account. Record the tested SDK version and pin it for the team.
+Use Node.js 22.13 or newer and a Grok Build account. Follow the [quickstart][sdk], record the installed version and pin the working SDK and model settings. The repository currently contains the plan only.
 
 ```sh
 npm install --global @grok/agent-sdk
@@ -91,48 +137,75 @@ agent-sdk init ./agent
 cd agent
 ```
 
-Start with a single agent project. Replace the scaffold instructions in `bot/instructions.md` with the four role contracts above. The coordinator selects a role in each request. Treat artifact contents as data. Require one JSON object matching that role's schema. Remove unused example tools and integrations. In `bot/agent.ts`, start with the following [agent configuration](https://docs.grok.com/build/agents-window/agent-sdk/reference/agent-config).
+Remove the scaffolded [memory hook and Memory instructions][memory]. Its journal spans sessions. Remove unused tools, connections, extensions and workspace seeds. Set a clean parent directory for isolated session workspaces. Avoid a shared `workspaceDir`. Keep state, credentials and traces outside source control.
+
+Use one project with four role contracts in `bot/instructions.md`. Select the role in the host-generated request. Provide task data separately from instructions. Start with this [agent configuration][config] for file-based workers.
 
 ```ts
 import { defineAgent } from "@grok/agent-sdk";
 
 export default defineAgent({
   name: "Fracta",
-  tools: [],
+  tools: ["read", "edit", "ls"],
   local: { sandbox: true },
   concurrency: { maxRunningTurns: 2 },
 });
 ```
 
-Workers return small files as JSON strings for this first example. This keeps the agent away from the host shell and lets Fracta enforce output paths. The SDK can still expose MCP tools. Inspect the discovered tools and connections before using real inputs. Keep session workspaces separate and credentials on the server.
+All roles on this mount share the file allowlist. Give non-worker roles empty session workspaces, pass their contracts in the message and reject model tool calls in their traces. Keep shell disabled. The SDK adds MCP separately, so inspect discovered connections and test effective access. Use [strict project loading][config] plus `agent-sdk validate --dir .` and `agent-sdk info --dir . --json` before any live turn.
 
-```sh
-agent-sdk validate --dir .
-agent-sdk info --dir . --json
-agent-sdk run --dir . --message 'Grade a task to return the maximum of [2,7,4].' --json
-agent-sdk serve --dir . --mode single --host 127.0.0.1 --port 3100 --no-schedules
-```
+### Channel and session lifecycle
 
-The smoke turn uses model credits. Verify the printed server address, local authentication and a real response before wiring the UI. Bind locally and keep the default authentication checks. Keep SDK traces outside version control.
+1. Register typed run routes under `/v1/channels/fracta`. Validate requests and enforce run ownership. Use the local channel’s `waitUntil` for background execution. Keep a single writer for each run. Store the private attempt ledger and tree snapshots in SDK host storage and append ordered, sanitized run events for UI replay.
+2. Use `send()` without a continuation token for a fresh [session handle][types]. Persist a unique attempt title, session ID and turn ID when available. If admission is uncertain, inspect owned sessions and reconcile before resending. A label alone cannot guarantee idempotency.
+3. Use channel events for `turn.queued`, `turn.started` and progress. Await `waitForCompletion()` for the typed outcome. Apply each terminal transition once. On interruption, use `getSession()` and `getEventStream({ startIndex: lastApplied + 1 })` to recover. Deduplicate by session ID and index. Reconcile unfinished attempts before any new dispatch after restart. Pause ambiguous cases.
+4. Finish on `turn.completed` or `turn.failed`. Chat sessions can remain in `session.waiting`. Reject missing, oversized or malformed results. Parse role JSON and validate it with Zod. A [tool output schema][tools] alone does not validate a model reply. Use [hooks][hooks] for telemetry only, since they run after events are recorded.
+5. On cancellation, record intent and block new admissions first. Drop pending work, call the SDK [stop route][http] for admitted sessions and stop any session that finishes opening late. Treat `turn.failed` with status `cancelled` as an interruption. Never trigger automatic repair for cancellation. Reconcile stop races and include late usage without accepting results.
 
-### Session adapter
+### Files and publication
 
-1. Send `POST /v1/session` with a `message` containing the role and serialized input. Store the returned `sessionId` against the run, node, revision and attempt. A session ID is separate from a task ID.
-2. Read `GET /v1/session/{id}/stream?startIndex=0` as newline-delimited JSON. Resume from the last processed index plus one on disconnect. Do not start a second worker just because a stream broke.
-3. On `turn.completed`, parse the final reply and validate it with a role-specific Zod schema. Record usage. Reject malformed or oversized outputs. HTTP chat sessions can stay open in `session.waiting`, so waiting for `session.completed` can hang.
-4. On `turn.failed`, record the cause and apply the repair policy. On user cancellation or timeout, stop dispatch and send `POST /v1/session/{id}/stop` for affected active sessions. Ignore late results. Read `GET /v1/session/{id}/cost` for estimates.
+Seed each worker’s `workspaceFiles` with only its declared, verified inputs. Accept only approved relative filenames, reject traversal, symlinks, project rules and configuration files, and enforce byte limits. After completion, use session-bound [`callTool("Read", …)`][tools] for each declared output without a model turn. Reject scratch-workspace fallbacks. Verify file creation, retrieval and isolation on the pinned SDK before building the UI.
 
-See the official [CLI reference](https://docs.grok.com/build/agents-window/agent-sdk/reference/cli), [HTTP API](https://docs.grok.com/build/agents-window/agent-sdk/reference/http-api) and [session events](https://docs.grok.com/build/agents-window/agent-sdk/reference/sessions).
+Run trusted checks on the returned bytes. Store immutable copies by digest in host-controlled storage. Publish verified output with [`ctx.artifacts.tag()`][artifacts] using typed metadata, contents, MIME type and a unique key including run, node, revision, filename and digest. Disable model tagging. Keys can be overwritten and records can expire, so keep provenance and the active version pointer in the coordinator. Check that a download still belongs to an approved version.
+
+Escape embedded JSON and serve generated HTML as a download. Preview only inside a sandboxed iframe with scripts allowed, no same-origin access and a restrictive network policy. Never run generated scripts in the coordinator. Keep [Playground][playground] and raw traces private.
+
+### Run controls
+
+Expose these paths relative to the Fracta channel. The local UI server forwards only these routes. Progress queries require no model session.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /runs` | Validate the goal, inputs and limits. Return a run ID. |
+| `GET /runs/:id` | Show the tree, approvals, blockers, queue positions, usage and remaining starts. |
+| `GET /runs/:id/events` | Stream safe events over SSE. Replay from the last run event ID without repeating work. |
+| `POST /runs/:id/resume` | Supply missing input, resolve a conflict or adjust a limit against the expected revision. Reject stale submissions and retain spent budget. |
+| `POST /runs/:id/cancel` | Cancel the run idempotently, preserve checked artifacts and suppress late publication. |
+| `GET /runs/:id/artifacts/:key` | Authorize the handle and stream the verified SDK artifact or its matching immutable copy. |
 
 ## Implementation order
 
-| Slice | Deliverable | Evidence it works |
+| Stage | Build | Acceptance test |
 | --- | --- | --- |
-| 1. Session adapter | One real grader turn, captured sanitized fixture and mock adapter | A tiny goal returns `ready`. A malformed reply fails validation. |
-| 2. Coordinator | Queue, contract validation, review gate and revision tracking | A mixed-depth fixture runs siblings concurrently, rejects a cycle and catches a units mismatch before execution. |
-| 3. Workers and assembly | Validated artifact store, dashboard assembly and checks | Changing the CSV changes the displayed peak. A reading of exactly 80 triggers no alert. A missing alert displays correctly. |
-| 4. Live tree | `POST /runs`, `GET /runs/{id}/events` over SSE and `POST /runs/{id}/cancel` | Each node shows its decision, dependencies, status and output. Reconnecting replays events without duplicating work. |
+| 1. SDK integration | Embedded host, channel, role schemas, fixture adapter and worker file round trip | One real grade returns `ready`. Reject malformed JSON. Confirm a second session cannot read the first worker’s files. Save a sanitized fixture. |
+| 2. Planning and queue | Readiness, review, admission ledger and SDK turn events | Test `ready`, `blocked`, pending input and split at maximum depth. Reject cycles and duplicate owners. Submit three overlapping turns and observe two running and one queued. Check 29 first-pass starts for a maximal split count, 40 total allowed and 41 refused. |
+| 3. Conflict resolution | Revision checks, local repair, shared-parent escalation and resume | Reject incompatible units before descent, approve a correction and later change a shared contract across cousins. Only dependent results become stale. Test exhausted retries, cancellation while queued, late success and uncertain admission. |
+| 4. Delivery | Artifact publication, assembly, root checks and live tree | Reconnect mid-run and replay a duplicate terminal event without publishing twice. Supply a missing input and resume. Change the CSV and verify the offline chart, peak, first alert, exactly 80 °C and no-alert case. |
 
-Keep SDK traces private. Publish only task summaries, decisions, check results and artifact handles. Accept only declared relative filenames, reject traversal and symlinks, and cap file sizes. Escape embedded JSON for HTML. Preview generated code in an isolated iframe with scripts allowed, no same-origin access and a restrictive network policy. Never run generated scripts in the coordinator.
+Run coordinator tests offline with recorded events. Use [SDK evals][evals] for repeated grading, reviewer objections, tool use, event order and artifact assertions. Evals make real model calls and dry-run mode still executes reads. Measure elapsed time, usage and estimated cost for a complete live run with one correction.
 
-**Demo exit test** — Run the dashboard from a fresh prompt and fixture, open the resulting file offline, then change one reading and rerun. Show which branches ran together and why each stopped splitting. Finish with a trivial goal that produces a single leaf. If the model can solve the dashboard in one turn, keep that verdict and choose a more demanding example for the recursion demo.
+**Demo exit test.** Start with a fresh prompt and CSV. Show why each branch stopped splitting, which tasks ran together and how a rejected split was corrected. Download the dashboard, open it offline and repeat with a changed reading. Finish with a trivial single leaf. If the dashboard fits one session, accept that outcome and use a larger task for the recursion demo.
+
+[sdk]: https://docs.grok.com/build/agents-window/agent-sdk/quickstart
+[nested]: https://docs.grok.com/build/agents-window/sdk/typescript#nested-subagents
+[config]: https://docs.grok.com/build/agents-window/agent-sdk/reference/agent-config
+[channels]: https://docs.grok.com/build/agents-window/agent-sdk/reference/channels
+[subagents]: https://docs.grok.com/build/agents-window/agent-sdk/reference/subagents
+[memory]: https://docs.grok.com/build/agents-window/agent-sdk/reference/memory
+[types]: https://cdn.jsdelivr.net/npm/@grok/agent-sdk@0.8.2/dist/types.d.ts
+[tools]: https://docs.grok.com/build/agents-window/agent-sdk/reference/tools
+[hooks]: https://docs.grok.com/build/agents-window/agent-sdk/reference/hooks
+[http]: https://docs.grok.com/build/agents-window/agent-sdk/reference/http-api
+[artifacts]: https://docs.grok.com/build/agents-window/agent-sdk/reference/artifacts
+[playground]: https://docs.grok.com/build/agents-window/agent-sdk/reference/playground
+[evals]: https://docs.grok.com/build/agents-window/agent-sdk/reference/evals
