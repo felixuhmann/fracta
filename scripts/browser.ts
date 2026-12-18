@@ -9,6 +9,7 @@ import type { Job } from '../src/contracts.ts'
 
 const db = await testDatabase()
 process.env.DATABASE_URL = db.url
+process.env.XAI_API_KEY = ''
 const state = await mkdtemp(join(tmpdir(), 'fracta-browser-'))
 const originalFetch = globalThis.fetch
 const key = 'xai-test-only-never-sent'

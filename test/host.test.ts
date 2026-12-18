@@ -10,10 +10,10 @@ import { PrismaClient } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { testDatabase } from '../scripts/test-database.ts'
 
-async function launch(root: string, databaseUrl: string) {
+async function launch(root: string, databaseUrl: string, env: NodeJS.ProcessEnv = {}) {
   const args = ['--import', 'tsx', '--import', './test/support/mock-xai.ts', 'src/server.ts']
   const child = spawn(process.execPath, args, {
-    env: { ...process.env, HOME: root, PORT: '0', DATABASE_URL: databaseUrl },
+    env: { ...process.env, XAI_API_KEY: '', HOME: root, PORT: '0', DATABASE_URL: databaseUrl, ...env },
     stdio: ['ignore', 'pipe', 'inherit']
   })
   const lines = createInterface({ input: child.stdout })
@@ -42,7 +42,7 @@ async function json(response: Promise<Response>) {
   return result.json()
 }
 
-async function host(t: TestContext) {
+async function host(t: TestContext, env?: NodeJS.ProcessEnv) {
   const db = await testDatabase()
   const root = await mkdtemp(join(tmpdir(), 'fracta-host-'))
   let server: Awaited<ReturnType<typeof launch>>
@@ -54,7 +54,7 @@ async function host(t: TestContext) {
       await db.close()
     }
   })
-  server = await launch(root, db.url)
+  server = await launch(root, db.url, env)
   const request = (path: string, init?: RequestInit) =>
     fetch(server.origin + path, { signal: AbortSignal.timeout(10000), ...init })
   return {
@@ -79,6 +79,24 @@ async function host(t: TestContext) {
     }
   }
 }
+
+test('XAI_API_KEY connects every account that has no key of its own', async (t) => {
+  const app = await host(t, { XAI_API_KEY: 'xai-host-test-key' })
+  const owner = await app.account('owner')
+  const mode = await json(owner('/mode'))
+  assert.deepEqual(mode, {
+    live: false,
+    connected: true,
+    shared: true,
+    models: ['grok-test'],
+    model: 'grok-test'
+  })
+  const { id } = await json(
+    owner('/runs', post({ goal: 'Write one sentence about Vienna.', model: 'grok-test' }))
+  )
+  assert.ok(id)
+  assert.equal((await json(owner('/connection', { method: 'DELETE' }))).shared, true)
+})
 
 test('accounts isolate run history, SSE, replay and downloads across a restart', async (t) => {
   const app = await host(t)

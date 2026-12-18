@@ -85,7 +85,7 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
     key.value = ''
     if (await result) done()
   }
-  return mode?.connected ? (
+  return mode?.connected && !mode.shared ? (
     <div className="stack">
       <p>
         Grok is connected. Disconnecting clears the key and stops outstanding xAI requests for your account.
@@ -103,6 +103,9 @@ export function Connection({ api, done }: { api: Controller; done: () => void })
     </div>
   ) : (
     <form className="stack" autoComplete="off" onSubmit={connect}>
+      {mode?.shared && (
+        <p>Grok is connected with the server's XAI_API_KEY. Enter your own key to use it instead.</p>
+      )}
       <div className="flex justify-between">
         <Label htmlFor="key">xAI API key</Label>
         <a

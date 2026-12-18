@@ -19,6 +19,7 @@ type Command =
 const modeSchema = z.object({
   live: z.boolean(),
   connected: z.boolean(),
+  shared: z.boolean(),
   models: z.array(z.string()),
   model: z.string().optional()
 })

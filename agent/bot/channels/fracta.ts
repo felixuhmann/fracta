@@ -23,7 +23,7 @@ let startup: Promise<Coordinator> | undefined
 async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
   const live = req.headers.get('x-fracta-mode') === 'live'
   db = database()
-  connections = new Connections(live, providerRecorder(db))
+  connections = await Connections.create(live, providerRecorder(db))
   const sdk = new GrokDriver(
     {
       send: (message, options) => services.send(message, { ...options, auth }),

@@ -22,6 +22,8 @@ npm start
 
 The key stays in the local server's memory for your browser session. To clear it, select **Connected**, then **Disconnect**, or stop the server. Closing a tab leaves the server running. Fracta sends your prompt, relevant reference text, clarifications, and work products to xAI over HTTPS. Keep secrets out of those inputs. The server saves run data on disk.
 
+To skip step 3, put `XAI_API_KEY=xai-…` in `.env` and restart the server. It checks the key with xAI at startup and connects every signed-in account that has no key of its own. All of those accounts share the key and its charges. A key entered in **Connect Grok** takes precedence for that account. If the server key fails its check, the server logs the error and ignores it.
+
 ## Explore the workspace
 
 Fracta opens a preview of **Mission control**. You can explore the example before you start a run. Select **Edit input** to change the data or import a CSV. On small screens, open the menu to switch examples.
