@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 
 const replies = {
-  grader: { decision: 'ready', estimatedBytes: 80, evidence: 'One short document.' },
+  grader: {
+    decision: 'ready',
+    workstreams: ['Draft the document'],
+    estimatedSeconds: 30,
+    estimatedBytes: 80,
+    evidence: 'One short document.'
+  },
   worker: { report: 'Written.', files: { 'answer.md': '# Vienna\n\nThe Danube flows through Vienna.' } },
   reviewer: { approved: true, evidence: 'The document answers the prompt.' }
 }

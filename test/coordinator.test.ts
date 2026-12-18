@@ -28,7 +28,13 @@ function completed(value: unknown, files: Job['files'] = {}): Outcome {
 function answer(job: Job): Outcome {
   switch (job.role) {
     case 'grader':
-      return completed({ decision: 'ready', evidence: 'One short document fits.', estimatedBytes: 64 })
+      return completed({
+        decision: 'ready',
+        workstreams: ['Draft the document'],
+        estimatedSeconds: 30,
+        evidence: 'One short document fits.',
+        estimatedBytes: 64
+      })
     case 'reviewer':
       return completed({ approved: true, evidence: 'All requirements covered.' })
     case 'worker': {
@@ -184,6 +190,17 @@ test('a ready root uses a fresh worker and exposes only a verified, owned result
   assert.throws(() => reply('worker', '{}'))
   assert.throws(() => reply('grader', '{'))
   assert.throws(() => reply('grader', ' '.repeat(32769)))
+})
+test('a size estimate alone cannot authorize a worker', async () => {
+  const { c, jobs } = setup((job) =>
+    job.role === 'grader'
+      ? completed({ decision: 'ready', evidence: 'One short document.', estimatedBytes: 64 })
+      : answer(job)
+  )
+  const { id } = await c.create(owner, request)
+  const paused = await until(c, id, 'paused')
+  assert.match(paused.reason!, /Invalid grader/)
+  assert.ok(jobs.every((job) => job.role === 'grader'))
 })
 test('a short deliverable still needs a plan for independent work or an exceeded limit', async () => {
   const grade = {
@@ -497,6 +514,27 @@ test('explicit resume regrades a timed-out worker with the old deadline and new 
   assert.equal(jobs[3].role, 'planner')
   assert.equal(done.nodes.length, 3)
 })
+test('saved worker timeouts preserve correction feedback and only regrade work that ran', async () => {
+  for (const phase of ['running', 'queued']) {
+    const { c, jobs, store } = setup()
+    const run = newRun(owner, request, 1)
+    run.status = 'paused'
+    run.reason = `root ${phase} timed out. Resume explicitly.`
+    const root = run.nodes.root
+    root.status = 'paused'
+    root.role = 'worker'
+    root.feedback = 'Include the date.'
+    await store.save(run)
+    await c.restore()
+    assert.equal(c.get(owner, run.id).status, 'paused')
+    assert.equal(jobs.length, 0)
+    await c.resume(owner, run.id, { revision: run.revision, resolution: 'Continue.' })
+    await until(c, run.id, 'completed')
+    assert.equal(jobs[0].role, phase === 'running' ? 'grader' : 'worker')
+    assert.match(jobs[0].feedback!, /Include the date/)
+    assert.deepEqual(jobs[0].clarifications, ['Continue.'])
+  }
+})
 test('raising one limit reuses the proposed plan and preserves other limits', async () => {
   const { c, jobs } = setup(memo)
   const { id } = await c.create(owner, { ...prompt, limits: { starts: 7, nodes: 6 } })
@@ -652,7 +690,13 @@ test('private reference, credentials and candidate text stay out of public repli
   const draft = 'Unpublished draft text.'
   const { c } = setup((job) => {
     if (job.role === 'grader')
-      return completed({ decision: 'ready', estimatedBytes: 32, evidence: 'Based on ' + context })
+      return completed({
+        decision: 'ready',
+        workstreams: ['Draft the document'],
+        estimatedSeconds: 30,
+        estimatedBytes: 32,
+        evidence: 'Based on ' + context
+      })
     if (job.role === 'worker') return completed({ report: 'Wrote ' + draft }, { 'answer.md': draft })
     return completed({ approved: false, evidence: 'Remove ' + draft })
   })
