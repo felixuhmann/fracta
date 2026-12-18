@@ -1,5 +1,6 @@
 import type { ChannelHandlerArgs, ChannelSession } from '@grok/agent-sdk'
 import { z } from 'zod'
+import { dependencies } from './mission.ts'
 import {
   bytesLimit, filenames, responses,
   type Driver, type Files, type Job, type Outcome, type Publication, type Session, type TurnEvent
@@ -21,7 +22,7 @@ const listing = z.object({
   }))
 })
 
-function message({ files, role, ...job }: Job) {
+export function message({ files, role, ...job }: Job) {
   return JSON.stringify({ role, replySchema: z.toJSONSchema(responses[role]), job })
 }
 
@@ -29,10 +30,10 @@ function workspace(job: Job) {
   const files: Files = {}
   if (job.role !== 'worker') return files
   for (const { artifact } of job.task.outputs) filename.parse(artifact)
-  for (const input of job.task.inputs) {
+  for (const input of dependencies(job.task)) {
     const name = filename.parse(input.artifact)
     const content = job.files[name]
-    if (content === undefined) continue // Schema-only references have no file binding.
+    if (content === undefined) throw Error('Missing worker input '+name)
     if (Buffer.byteLength(content) > bytesLimit) throw Error('Oversized worker input')
     files[name] = content
   }

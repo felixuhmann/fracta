@@ -241,3 +241,9 @@ test('publication tags the exact bytes, MIME type, session and revision-specific
     key, kind: 'output', title: 'result.json', contents: '{}', contentType: 'application/json', sessionId, data
   }])
 })
+
+test('only an explicit display schema reference can omit its worker bytes',async t=>{
+  const {driver,state}=setup(t)
+  await assert.rejects(driver.open({...job,files:{}}),/Missing worker input/)
+  assert.equal(state.sends.length,0)
+})

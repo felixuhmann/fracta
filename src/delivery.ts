@@ -149,7 +149,7 @@ svg[role]{display:block;width:calc(100% - 80px);margin:0 24px 44px 56px;height:c
 footer{margin-top:16px}
 @media(max-width:540px){figure{padding:14px}text{font-size:11px}dt{font-size:12px}small{font-size:12px}}
 `
-const styleHash = createHash('sha256').update(style).digest('base64')
+export const styleHash = createHash('sha256').update(style).digest('base64')
 
 function scale(from: number, to: number) {
   if (from === to) return () => 50
