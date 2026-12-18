@@ -33,36 +33,65 @@
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M0 28 7.5 15 15 28ZM8.5 13.5 16 .5l7.5 13ZM17 28l7.5-13L32 28Z"/></svg>
       Fracta
     </div>
-    <span id="mode">Connecting</span>
-    <button id="guide" class="plain"><svg><use href="#help"/></svg>How it works</button>
+    <span id="mode" role="status">Connecting</span>
+    <button id="guide" class="plain" aria-label="How it works"><svg><use href="#help"/></svg>How it works</button>
   </header>
   <main>
     <aside>
+      <form id="connection" autocomplete="off"></form>
       <form id="draft">
         <div class="row">
           <h1>New run</h1>
           <button type="button" class="plain" id="reset-draft"><svg><use href="#reset"/></svg>Reset</button>
         </div>
-        <div class="switch" role="group" aria-label="Example">
-          <button type="button" id="mission" aria-pressed="true"><svg><use href="#dashboard"/></svg>Mission control</button>
-          <button type="button" id="numbers" aria-pressed="false"><svg><use href="#maximum"/></svg>Maximum</button>
+        <div class="row prompt-label">
+          <label for="goal">Prompt</label>
+          <button type="button" id="custom" class="plain" hidden>Back to my prompt</button>
         </div>
-        <label for="goal">Goal</label>
-        <textarea id="goal" required maxlength="600" rows="5"></textarea>
-        <div class="row">
-          <label id="input-label" for="source">Flight log (CSV)</label>
-          <button type="button" class="plain" id="import"><svg><use href="#upload"/></svg>Import CSV</button>
-          <input type="file" accept=".csv,text/csv" id="upload-file" hidden>
+        <textarea id="goal" required rows="5" placeholder="What should Fracta do? Describe the result you want."></textarea>
+        <div id="reference">
+          <label for="context">Reference text <span>Optional</span></label>
+          <textarea id="context" rows="3" placeholder="Paste notes, data or source material here."></textarea>
         </div>
-        <div class="editor">
-          <pre aria-hidden="true" id="lines"></pre>
-          <textarea id="source" rows="8" spellcheck="false" wrap="off"></textarea>
+        <div id="example-source" hidden>
+          <div class="row">
+            <label id="input-label" for="source"></label>
+            <button type="button" class="plain" id="import"><svg><use href="#upload"/></svg>Import CSV</button>
+            <input type="file" accept=".csv,text/csv" id="upload-file" hidden>
+          </div>
+          <div class="editor">
+            <pre aria-hidden="true" id="lines"></pre>
+            <textarea id="source" rows="8" spellcheck="false" wrap="off"></textarea>
+          </div>
         </div>
-        <div class="row limit">
-          <label for="limit">Session start limit</label>
-          <input id="limit" type="number" min="1" max="40" value="40" required>
+        <div id="provider" hidden>
+          <div class="row">
+            <label for="model" id="model-label">Model</label>
+            <button type="button" id="disconnect" class="plain" hidden>Disconnect</button>
+            <button type="button" id="use-key" class="plain" hidden>Use an xAI key</button>
+          </div>
+          <select id="model" hidden></select>
+          <div id="credentials" hidden>
+            <div class="row"><label for="key">xAI API key</label><a href="https://console.x.ai/" target="_blank" rel="noreferrer" class="hint">Get a key</a></div>
+            <div class="row">
+              <input type="password" form="connection" id="key" placeholder="xai-…" autocomplete="off" spellcheck="false" required>
+              <button id="connect" form="connection">Connect Grok</button>
+            </div>
+            <p class="hint">The local server keeps your key in memory. Disconnect to clear it.</p>
+          </div>
+          <p class="hint" id="billing"></p>
         </div>
+        <details id="limits" class="limits">
+          <summary>Run guardrails<svg class="caret"><use href="#down"/></svg></summary>
+        </details>
         <button class="primary" id="start" disabled><svg><use href="#play"/></svg>Start run</button>
+        <div id="examples">
+          <div class="row"><h2>Examples</h2><span id="example-mode" class="hint"></span></div>
+          <div class="switch" role="group" aria-label="Examples">
+            <button type="button" id="mission" aria-pressed="false"><svg><use href="#dashboard"/></svg>Mission control</button>
+            <button type="button" id="numbers" aria-pressed="false"><svg><use href="#maximum"/></svg>Maximum</button>
+          </div>
+        </div>
       </form>
 
       <section id="monitor" hidden>
@@ -77,10 +106,9 @@
           <p id="reason"></p>
           <label for="answer" id="answer-label"></label>
           <textarea id="answer" rows="4"></textarea>
-          <div class="row limit">
-            <label for="new-limit">Session start limit</label>
-            <input id="new-limit" required type="number" min="1" max="40">
-          </div>
+          <details id="new-limits" class="limits">
+            <summary>Run guardrails<svg class="caret"><use href="#down"/></svg></summary>
+          </details>
           <button class="primary">Resume run</button>
         </form>
         <section class="budget">
@@ -111,8 +139,13 @@
         </div>
       </div>
       <div id="canvas">
-        <p id="notice" role="status">Example plan · Select a task to inspect it</p>
-        <div id="tree"></div>
+        <p id="notice" role="status"></p>
+        <div id="empty">
+          <svg aria-hidden="true"><use href="#tree-icon"/></svg>
+          <h2>Your task tree will appear here</h2>
+          <p>Follow each task and download the reviewed Markdown answer. Choose an example to preview a plan.</p>
+        </div>
+        <div id="tree" hidden></div>
       </div>
       <details id="timeline">
         <summary>
@@ -132,13 +165,13 @@
     <div id="content"></div>
   </dialog>
   <template id="guide-content">
-    <p>Give Fracta a goal and the data it needs. Each task gets one question. Can one agent finish it in one session?</p>
+    <p>Describe the result you want and paste any reference text. Connect Grok to run your prompt, or try an example.</p>
     <h3>Follow the tree</h3>
     <p>A grader can send the task to a worker, request a split, or ask you for missing input. A reviewer checks each split before the children start. Select any task to see its evidence and dependencies.</p>
     <h3>Check the result</h3>
-    <p>Open a file on the tree to inspect or download it. Fracta checks each output before publishing it and tests the final result against the goal.</p>
+    <p>Open a file on the tree to inspect or download it. For your own prompts a separate reviewer checks the answer before you can preview or download it. Fracta shows Markdown as plain text.</p>
     <h3>Manage the budget</h3>
-    <p>Each grade, plan, review and worker attempt uses a session start. A run can use up to 40 starts. You can raise a lower limit if the run pauses.</p>
+    <p>Each grade, plan, review and worker attempt uses a session start. Open Run guardrails before starting or resuming to adjust limits. Resuming keeps the starts already used.</p>
     <p id="mode-description"></p>
   </template>
 </body>

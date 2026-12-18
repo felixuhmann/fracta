@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Contract, Role } from './contracts.ts'
+import { documentChild, type Contract, type Role } from './contracts.ts'
 import { validateSplit } from './graph.ts'
 import {
   binding,
@@ -36,6 +36,7 @@ export function revoke(run: Run, n: Node, why: string) {
     reason: why
   })
   n.outputs = []
+  n.candidate = undefined
 }
 export function correct(run: Run, n: Node, role: 'planner' | 'worker', why: string, order: number) {
   log(run, n.task.id + ' r' + n.revision + ' rejected. ' + why)
@@ -69,6 +70,11 @@ export function checkProposal(run: Run, n: Node) {
       child.task.outputs.some((o) => task.outputs.some((f) => f.artifact === o.artifact))
     )
     if (previous && previous.task.id !== task.id) throw Error('Keep the owner ID ' + previous.task.id)
+    if (n.task.checks.includes('document')) {
+      if (!documentChild.safeParse(task).success)
+        throw Error('Each child needs one Markdown output and the document check')
+      continue
+    }
     const supported: Partial<Record<Contract['outputs'][number]['artifact'], string[]>> = {
       'samples.json': ['samples-schema'],
       'flight.json': ['flight-schema', 'peak-matches-samples', 'first-temp-above-80'],

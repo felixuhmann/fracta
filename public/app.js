@@ -1,6 +1,18 @@
 const $ = id => document.getElementById(id)
 const dialog = document.querySelector('dialog')
-const exampleNotice = $('notice').textContent
+const guardrails = {
+  starts: ['Session starts', 1, 200, 40, 'Total attempts across all roles, including retries.'],
+  nodes: ['Tasks', 1, 60, 12, 'Total tasks in the tree, including the root.'],
+  depth: ['Split depth', 0, 8, 3, 'Levels below the root. Set to zero to prevent splits.'],
+  revisions: ['Revisions', 0, 10, 1, 'Automatic corrections per task for rejected plans or outputs.'],
+  maxBytes: ['Output bytes', 1, 131072, 131072, 'Combined file size per worker attempt.'],
+  spending: ['Spend (USD)', 0, null, null, 'Pause before another start if cost is unknown or reaches this amount. Admitted turns can still cost more. Leave blank for no cap.'],
+  running: ['Running', 1, 8, 2, 'Concurrent turns in the queue. The live SDK allows at most two across runs.'],
+  outstanding: ['Outstanding', 1, 16, 4, 'Wait when this many sessions are opening, queued or running across all runs.'],
+  queueSeconds: ['Queue time (s)', 1, 1800, 90, 'Seconds for opening a session and waiting in the queue.'],
+  turnSeconds: ['Turn time (s)', 1, 1800, 90, 'Seconds allowed for each model turn.'],
+  retries: ['Retries', 0, 5, 1, 'Extra attempts after a retryable failure.']
+}
 const examples = {
   mission: {
     goal: 'Build an offline mission control dashboard from this flight log. Plot altitude over time, show peak altitude and mark the first temperature above 80 °C.',
@@ -23,11 +35,11 @@ const examples = {
 }
 const params = new URLSearchParams(location.hash.slice(1))
 const drafts = new Map()
-let example = params.get('example') === 'numbers' ? 'numbers' : 'mission'
+let example = Object.hasOwn(examples, params.get('example')) ? params.get('example') : null
 let run
 let stream
 let selectedTask
-let live
+let mode
 const pathFor = id => '/runs/' + encodeURIComponent(id)
 const finished = status => ['completed', 'cancelled'].includes(status)
 const needsSource = run => run.status === 'blocked' || run.nodes.some(node => node.status === 'blocked')
@@ -53,15 +65,117 @@ function error(message) {
   $('error').textContent = message || ''
 }
 
-async function request(path, body) {
-  const response = await fetch(path, body && {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+async function request(path, body, method = body ? 'POST' : 'GET') {
+  const response = await fetch(path, {
+    method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: JSON.stringify(body)
   })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw Error(data.error || 'Request failed (' + response.status + ')')
   }
   return response
+}
+
+function buildLimits(prefix) {
+  const group = $(prefix + 'limits')
+  for (const [name, [label, min, max, initial, help]] of Object.entries(guardrails)) {
+    const field = element('div', 'limit')
+    const row = element('div', 'row')
+    const input = element('input')
+    input.type = 'number'
+    input.name = name
+    input.id = prefix + (name === 'starts' ? 'limit' : name)
+    input.min = min
+    if (max != null) input.max = max
+    input.required = initial != null
+    input.defaultValue = initial ?? ''
+    if (name === 'spending') {
+      input.placeholder = 'No cap'
+      input.step = 'any'
+      input.oninput = () => input.setCustomValidity(input.valueAsNumber <= 0 ? 'Enter a positive amount.' : '')
+    }
+    input.oninvalid = () => { group.open = true }
+    const title = element('label', '', label)
+    title.htmlFor = input.id
+    const hint = element('p', 'hint', help)
+    hint.id = input.id + '-help'
+    input.setAttribute('aria-describedby', hint.id)
+    row.append(title, input)
+    field.append(row, hint)
+    group.append(field)
+  }
+}
+
+function readLimits(form) {
+  return Object.fromEntries(Object.keys(guardrails).map(name => {
+    const input = form.elements[name]
+    return [name, input.value === '' ? null : input.valueAsNumber]
+  }))
+}
+
+function fillLimits(form, limits = {}) {
+  for (const name of Object.keys(guardrails)) {
+    const input = form.elements[name]
+    input.value = limits[name] ?? input.defaultValue
+    input.oninput?.()
+  }
+}
+
+function updateProvider() {
+  $('start').disabled = !mode || !(example || mode.connected || mode.live)
+  $('provider').hidden = !!example || !mode
+  if (!mode) return
+  const reconnect = run?.model && !mode.models.includes(run.model) && !$('resume').hidden
+  if (reconnect) $('resume').before($('provider'))
+  else if (!$('draft').contains($('provider'))) $('limits').before($('provider'))
+  $('credentials').hidden = mode.connected || (mode.live && !reconnect)
+  $('resume').querySelector('button').disabled = !!reconnect
+  $('mode').textContent = example ? (mode.live ? 'Live SDK' : 'Local simulation')
+    : mode.connected ? 'Grok connected' : mode.live ? 'Live SDK' : 'Examples only'
+  $('mode').toggleAttribute('data-live', mode.live || (!example && mode.connected))
+  $('example-mode').textContent = mode.live ? 'Live SDK · Billable' : 'Local simulations'
+  $('disconnect').hidden = !mode.connected
+  $('use-key').hidden = !mode.live || mode.connected || reconnect
+  $('model').hidden = $('model-label').hidden = !mode.models.length
+  $('billing').textContent = reconnect ? 'Reconnect to ' + run.model + ' to resume this run.'
+    : mode.connected ? 'Your prompt and reference text go to xAI. Usage may incur charges.'
+    : mode.live ? 'Live SDK sessions may incur charges.' : 'Connect Grok to run your prompt, or try an example below.'
+}
+
+function setMode(value) {
+  mode = value
+  $('model').replaceChildren(...mode.models.map(name => new Option(name, name)))
+  if (mode.models.includes(mode.model)) $('model').value = mode.model
+}
+
+async function changeConnection(remove) {
+  const body = remove ? undefined : { key: $('key').value.trim() }
+  $('key').value = ''
+  const controls = document.querySelectorAll('#provider button, #key, #model, #examples button, #reset-draft, #start')
+  controls.forEach(control => { control.disabled = true })
+  $('connect').textContent = 'Checking…'
+  error()
+  try {
+    setMode(await (await request('/connection', body, remove ? 'DELETE' : 'POST')).json())
+  } catch {
+    error(remove ? 'Could not disconnect. Try again.' : 'Could not connect to Grok. Check your xAI key and try again.')
+  } finally {
+    controls.forEach(control => { control.disabled = false })
+    $('connect').textContent = 'Connect Grok'
+    updateProvider()
+    if (!remove && !mode.connected) $('credentials').hidden = false
+  }
+}
+
+$('connection').onsubmit = event => {
+  event.preventDefault()
+  changeConnection(false)
+}
+$('disconnect').onclick = () => changeConnection(true)
+$('use-key').onclick = () => {
+  $('credentials').hidden = !$('credentials').hidden
+  if ($('credentials').hidden) $('key').value = ''
+  else $('key').focus()
 }
 
 function updateLines() {
@@ -72,20 +186,27 @@ function updateLines() {
 
 function choose(id) {
   example = id
+  $('key').value = ''
+  $('custom').hidden = $('example-source').hidden = !id
+  $('reference').hidden = !!id
   for (const name of Object.keys(examples)) $(name).setAttribute('aria-pressed', name === id)
-  const draft = drafts.get(id) ?? examples[id]
-  $('goal').value = draft.goal
-  $('source').value = draft.source
+  const draft = drafts.get(id) ?? examples[id] ?? {}
+  $('goal').value = draft.goal ?? ''
+  $('goal').readOnly = !!id
+  $('source').value = draft.source ?? ''
   $('source').rows = id === 'mission' ? 8 : 2
-  $('input-label').textContent = examples[id].label
+  $('input-label').textContent = examples[id]?.label ?? ''
   $('import').hidden = id !== 'mission'
-  $('limit').value = draft.limit ?? 40
+  $('notice').textContent = id ? 'Example plan · Select a task to inspect it' : ''
+  fillLimits($('draft'), draft.limits)
+  updateProvider()
   updateLines()
   renderTree()
   error()
 }
 
 function sourceData(value) {
+  if (!example) return value.trim() ? { context: value } : {}
   if (!value.trim()) return {}
   if (example === 'mission') return { csv: value }
   const fields = value.trim().split(/\s*,\s*|\s+/)
@@ -145,6 +266,7 @@ function outputButton(file) {
 }
 
 function taskTitle(node) {
+  if (!example) return node.goal || node.id
   if (!node.parentId) return example === 'mission' ? 'Mission dashboard' : 'Maximum'
   return ({ parse: 'Parse flight log', analyze: 'Analyze samples' })[node.id]
     || node.id.replaceAll('-', ' ').replace(/^./, c => c.toUpperCase())
@@ -180,17 +302,17 @@ function detailsFor(node) {
   if (node.outputs?.length) {
     info.append(element('h3', '', 'Verified outputs'), ...node.outputs.map(outputButton))
   }
-  showDialog(taskTitle(node), info)
+  showDialog(example ? taskTitle(node) : 'Task details', info)
 }
 
 function taskCard(node) {
   const card = element('div', 'task')
-  const symbol = !node.parentId ? (example === 'mission' ? 'dashboard' : 'maximum')
+  const symbol = !example ? 'tree-icon' : !node.parentId ? (example === 'mission' ? 'dashboard' : 'maximum')
     : ['telemetry', 'display', 'parse', 'analyze'].includes(node.id) ? node.id : 'tree-icon'
   const title = element('button', 'task-title')
   const tile = element('span', 'tile ' + symbol)
   tile.append(icon(symbol))
-  title.append(tile, taskTitle(node))
+  title.append(tile, element('span', 'task-name', taskTitle(node)))
   title.onclick = () => detailsFor(node)
   card.append(title)
   if (!run) {
@@ -215,7 +337,9 @@ function taskCard(node) {
 }
 
 function renderTree() {
-  const nodes = run?.nodes ?? examples[example].plan
+  const nodes = run?.nodes ?? examples[example]?.plan ?? []
+  $('empty').hidden = !!nodes.length
+  $('tree').hidden = !nodes.length
   function branch(parentId) {
     const children = nodes.filter(node => node.parentId === parentId)
     if (!children.length) return
@@ -277,15 +401,17 @@ function renderRun(snapshot) {
     }
   }
   $('resume').hidden = run.status !== 'blocked' && run.status !== 'paused'
+  if (previous?.status !== run.status) updateProvider()
   if (!$('resume').hidden) {
     const blocked = needsSource(run)
     $('prompt').textContent = blocked ? 'Input needed' : 'Run paused'
     $('reason').textContent = run.nodes.find(n => n.status === 'blocked')?.question || run.reason
-    $('answer-label').textContent = blocked ? examples[example].label : 'Resolution'
+    $('answer-label').textContent = blocked && example ? examples[example].label : 'Resolution'
     $('answer').required = blocked
     if (previous?.status !== run.status) {
       $('answer').value = ''
-      $('new-limit').value = limit
+      fillLimits($('resume'), run.limits)
+      $('new-limits').open = !blocked
     }
   }
   $('notice').textContent = ''
@@ -313,6 +439,9 @@ function watch(snapshot) {
     fetching = true
     try {
       const next = await (await request(path)).json()
+      if (source === stream && next.model && next.status === 'paused' && run.status !== 'paused') {
+        setMode(await (await request('/mode')).json())
+      }
       if (source === stream) renderRun(next)
     } catch {
       if (source === stream) {
@@ -327,7 +456,19 @@ function watch(snapshot) {
       }
     }
   }
-  source.onopen = refresh
+  source.onopen = async () => {
+    if (run?.model && run.status === 'paused') {
+      try {
+        const current = await (await request('/mode')).json()
+        if (source !== stream) return
+        setMode(current)
+        updateProvider()
+      } catch {
+        $('notice').textContent = 'Could not verify the connection. Reload to try again.'
+      }
+    }
+    refresh()
+  }
   source.onmessage = event => {
     if (source !== stream) return
     if (!event.lastEventId || Number(event.lastEventId) > (run.events.at(-1)?.id ?? -1)) refresh()
@@ -338,13 +479,15 @@ function watch(snapshot) {
 }
 
 async function action(submit) {
-  const controls = document.querySelectorAll('aside button, aside textarea, aside input')
+  const controls = document.querySelectorAll('aside button, aside textarea, aside input, aside select')
   controls.forEach(control => { control.disabled = true })
   error()
   try {
     const snapshot = await (await submit()).json()
     if (!run) {
-      history.replaceState(null, '', '#run=' + encodeURIComponent(snapshot.id) + '&example=' + example)
+      const hash = new URLSearchParams({ run: snapshot.id })
+      if (example) hash.set('example', example)
+      history.replaceState(null, '', '#' + hash)
       $('timeline').open = true
     }
     watch(snapshot)
@@ -354,28 +497,34 @@ async function action(submit) {
     error(err.message)
   } finally {
     controls.forEach(control => { control.disabled = false })
+    updateProvider()
   }
 }
 
 $('draft').onsubmit = event => {
   event.preventDefault()
+  if ($('start').disabled) return
+  $('key').value = ''
+  const goal = $('goal').value.trim()
+  if (!goal || goal.length > 16000) return error('Enter a prompt of up to 16,000 characters.')
+  if (!example && $('context').value.trim().length > 32000) return error('Use up to 32,000 characters of reference text.')
   action(() => request('/runs', {
-    goal: $('goal').value.trim(),
-    ...sourceData($('source').value),
-    limits: { starts: $('limit').valueAsNumber }
+    goal,
+    ...(example ? { example } : { model: $('model').value || undefined }),
+    ...sourceData($(example ? 'source' : 'context').value),
+    limits: readLimits($('draft'))
   }))
 }
 $('cancel').onclick = () => action(() => request(pathFor(run.id) + '/cancel', {}))
 $('resume').onsubmit = async event => {
   event.preventDefault()
-  const source = needsSource(run)
+  const source = example && needsSource(run)
   const answer = $('answer').value.trim()
+  if (!source && answer.length > 16000) return error('Use up to 16,000 characters for your resolution.')
   const resumed = await action(() => {
-    const body = { revision: run.revision }
+    const body = { revision: run.revision, limits: readLimits($('resume')) }
     if (source) Object.assign(body, sourceData(answer))
     else if (answer) body.resolution = answer
-    const starts = $('new-limit').valueAsNumber
-    if (starts !== run.starts + run.reserved + run.remaining) body.limits = { starts }
     return request(pathFor(run.id) + '/resume', body)
   })
   if (resumed && source) $('source').value = answer
@@ -389,17 +538,17 @@ $('new').onclick = () => {
   $('timeline').open = false
   $('events').replaceChildren(element('li', '', 'Events will appear here when you start a run.'))
   $('event-count').textContent = ''
-  $('notice').textContent = exampleNotice
-  updateLines()
-  error()
-  renderTree()
+  drafts.clear()
+  $('context').value = ''
+  $('limits').open = false
+  choose(null)
   $('goal').focus()
 }
 $('guide').onclick = () => {
   const guide = $('guide-content').content.cloneNode(true)
-  guide.querySelector('#mode-description').textContent = live
-    ? 'Live mode uses Grok sessions and can incur charges.'
-    : 'Demo mode uses a local simulation. No Grok sessions are billed.'
+  guide.querySelector('#mode-description').textContent = mode?.live
+    ? 'Examples use the live SDK. A connected xAI key applies only to your own prompts.'
+    : 'Examples run locally without billing. Your own prompts require an xAI key and can incur charges.'
   showDialog('How Fracta works', guide)
 }
 $('dismiss').onclick = () => dialog.close()
@@ -407,14 +556,15 @@ dialog.onclose = () => {
   selectedTask = null
   $('content').replaceChildren()
 }
-for (const id of Object.keys(examples)) {
+for (const id of ['custom', ...Object.keys(examples)]) {
   $(id).onclick = () => {
-    drafts.set(example, { goal: $('goal').value, source: $('source').value, limit: $('limit').value })
-    choose(id)
+    drafts.set(example, { goal: $('goal').value, source: $('source').value, limits: readLimits($('draft')) })
+    choose(id === 'custom' ? null : id)
   }
 }
 $('reset-draft').onclick = () => {
   drafts.delete(example)
+  if (!example) $('context').value = ''
   choose(example)
 }
 $('import').onclick = () => $('upload-file').click()
@@ -442,17 +592,16 @@ $('list').onclick = () => setView(true)
 $('diagram').onclick = () => setView(false)
 
 async function init() {
+  buildLimits('')
+  buildLimits('new-')
   choose(example)
   const narrow = matchMedia('(max-width: 740px)')
   setView(narrow.matches)
   narrow.onchange = () => setView(narrow.matches)
   try {
-    const mode = await (await request('/mode')).json()
-    live = mode.live
-    $('mode').textContent = live ? 'Live mode' : 'Demo mode'
-    $('mode').dataset.live = live
+    setMode(await (await request('/mode')).json())
+    updateProvider()
     if (params.has('run')) await action(() => request(pathFor(params.get('run'))))
-    $('start').disabled = false
   } catch (err) {
     $('mode').textContent = 'Offline'
     error(err.message + '. Reload to reconnect.')

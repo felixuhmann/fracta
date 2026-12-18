@@ -129,7 +129,9 @@ test('fresh worker uses declared inputs, relays ordered progress and reads only 
   const [{ message, options }] = state.sends
   assert.deepEqual(options, { title, workspaceFiles: { 'numbers.json': '[3,7]' } })
   const { role, files, ...details } = job
-  assert.deepEqual(JSON.parse(message), { role, replySchema: z.toJSONSchema(responses.worker), job: details })
+  const { guide, ...request } = JSON.parse(message)
+  assert.match(guide, /numbers.json/)
+  assert.deepEqual(request, { role, replySchema: z.toJSONSchema(responses.worker), job: details })
   state.events = [
     event(0, 'turn.queued'),
     event(1, 'turn.started'),

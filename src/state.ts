@@ -17,6 +17,7 @@ type NodeStatus =
   | 'paused'
 export type Node = {
   task: Contract
+  candidate?: { answer: string; sessionId?: string }
   parentId?: string
   revision: number
   corrections: number
@@ -47,6 +48,8 @@ export type Attempt = {
 export type Run = {
   id: string
   owner: string
+  model?: string
+  clarifications?: string[]
   revision: number
   status: 'running' | 'blocked' | 'paused' | 'completed' | 'cancelled'
   reason?: string
@@ -87,6 +90,7 @@ export function newRun(owner: string, input: z.input<typeof createBody>, order: 
   const task = initialTask(body)
   const run: Run = {
     owner,
+    model: body.model,
     id: randomUUID(),
     limits: body.limits,
     revision: 0,
@@ -115,6 +119,7 @@ export function snapshot(run: Run, queue: Attempt[]) {
     id: run.id,
     revision: run.revision,
     goal: run.nodes.root.task.goal,
+    model: run.model,
     status: run.status,
     reason: run.reason,
     ...counts(run),
@@ -177,12 +182,18 @@ export function minimumRemaining(run: Run, parent: Node, proposed: Contract[]) {
   const old = descendants(run, parent)
   const outside = Object.values(run.nodes).filter((n) => n !== parent && !old.includes(n))
   let total = parent.role === 'reviewer' && parent.status === 'running' ? 0 : 1
+  if (
+    run.nodes.root.task.checks.includes('document') &&
+    !outside.some((n) => n.candidate || n.outputs.some((o) => o.name === 'answer.md'))
+  )
+    total++
   for (const n of outside) {
     const admitted = ['opening', 'running', 'queued'].includes(n.status)
     if (n.role === 'grader') total += admitted ? 1 : 2
     if (n.role === 'worker' && !admitted) total++
     if (n.role === 'planner') total += (admitted ? 1 : 2) + 4
-    if (n.role === 'reviewer') total += (admitted ? 0 : 1) + firstPass(n.proposal!.length, 0)
+    if (n.role === 'reviewer')
+      total += (admitted ? 0 : 1) + (n.candidate ? 0 : firstPass(n.proposal!.length, 0))
   }
   for (const task of proposed) {
     const current = old.find((n) => n.task.id === task.id)

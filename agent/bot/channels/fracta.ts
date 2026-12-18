@@ -1,21 +1,25 @@
 import {
   defineChannel,
   GET,
+  DELETE,
   POST,
   type ChannelHandlerArgs,
   type ChannelStartArgs
 } from '@grok/agent-sdk/channels'
 import { z } from 'zod'
 import { Coordinator, RequestError } from '../../../src/coordinator.ts'
+import { Connections } from '../../../src/connections.ts'
 import { FixtureDriver } from '../../../src/fixture.ts'
 import { GrokDriver } from '../../../src/grok.ts'
 import { createBody, resumeBody } from '../../../src/mission.ts'
 import type { Run } from '../../../src/state.ts'
 
+let connections: Connections
 let services: ChannelStartArgs
 let startup: Promise<Coordinator> | undefined
 async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
   const live = req.headers.get('x-fracta-mode') === 'live'
+  connections = new Connections(live)
   const sdk = new GrokDriver(
     {
       send: (message, options) => services.send(message, { ...options, auth }),
@@ -30,13 +34,18 @@ async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
   const files = services.host.files
   const scope = { scope: 'deployment' } as const
   const coordinator = new Coordinator(
-    live
-      ? sdk
-      : {
-          open: (job) => fixture.open(job),
-          recover: (job, id) => fixture.recover(job, id),
-          publish: (output) => sdk.publish({ ...output, sessionId: undefined })
-        },
+    {
+      open: (job, admission) =>
+        admission.model
+          ? connections.open(job, admission)
+          : live
+            ? sdk.open(job)
+            : fixture.open(job, admission),
+      recover: (job, id, admission) =>
+        admission?.model ? Promise.resolve(null) : live ? sdk.recover(job, id) : fixture.recover(job, id),
+      publish: (output) =>
+        sdk.publish(output.sessionId?.startsWith('local-') ? { ...output, sessionId: undefined } : output)
+    },
     {
       async load() {
         const runs: Run[] = []
@@ -49,7 +58,7 @@ async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
         await files.write('runs/' + run.id + '.json', JSON.stringify(run), scope)
       }
     },
-    90000,
+    undefined,
     (p) => services.waitUntil(p)
   )
   await coordinator.restore()
@@ -116,9 +125,20 @@ export default defineChannel({
   },
   routes: [
     GET('/initialize', { querySchema, handler: handle(() => new Response(null, { status: 204 })) }),
+    GET('/mode', { querySchema, handler: handle((_, owner) => connections.mode(owner)) }),
+    POST('/connection', {
+      bodySchema: z.strictObject({ key: z.string().trim().min(1).max(512) }),
+      handler: handle((_, owner, _id, a) => connections.connect(owner, (a.body as { key: string }).key))
+    }),
+    DELETE('/connection', { querySchema, handler: handle((_, owner) => connections.disconnect(owner)) }),
     POST('/runs', {
       bodySchema: createBody,
-      handler: handle((c, owner, _, a) => c.create(owner, createBody.parse(a.body)))
+      handler: handle((c, owner, _, a) => {
+        const input = createBody.parse(a.body)
+        const custom = !input.example && input.csv === undefined && !input.numbers
+        const model = custom ? connections.select(owner, input.model) : undefined
+        return c.create(owner, { ...input, model })
+      })
     }),
     GET('/runs/:id', { querySchema, handler: handle((c, owner, id) => c.get(owner, id)) }),
     GET('/runs/:id/events', {
@@ -127,7 +147,11 @@ export default defineChannel({
     }),
     POST('/runs/:id/resume', {
       bodySchema: resumeBody,
-      handler: handle((c, owner, id, a) => c.resume(owner, id, resumeBody.parse(a.body)))
+      handler: handle((c, owner, id, a) => {
+        const run = c.get(owner, id)
+        if (run.model) connections.select(owner, run.model)
+        return c.resume(owner, id, resumeBody.parse(a.body))
+      })
     }),
     POST('/runs/:id/cancel', {
       bodySchema: z.strictObject({}),

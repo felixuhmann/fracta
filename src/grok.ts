@@ -1,10 +1,11 @@
 import type { ChannelHandlerArgs, ChannelSession } from '@grok/agent-sdk'
 import { z } from 'zod'
+import { maximumGuide, dashboardGuide } from './example-contracts.ts'
 import { dependencies } from './mission.ts'
 import {
   bytesLimit,
-  filenames,
-  responses,
+  filename,
+  roleSchema,
   type Driver,
   type Files,
   type Job,
@@ -14,7 +15,6 @@ import {
   type TurnEvent
 } from './contracts.ts'
 
-const filename = z.enum(filenames)
 const eventEnvelope = z.object({
   sessionId: z.string(),
   index: z.int().nonnegative(),
@@ -39,7 +39,12 @@ const listing = z.object({
 })
 
 export function message({ files, role, ...job }: Job) {
-  return JSON.stringify({ role, replySchema: z.toJSONSchema(responses[role]), job })
+  const guide = job.task.checks.includes('document')
+    ? undefined
+    : job.task.checks.includes('maximum')
+      ? maximumGuide
+      : dashboardGuide
+  return JSON.stringify({ role, replySchema: z.toJSONSchema(roleSchema(role, job.task)), job, guide })
 }
 
 function workspace(job: Job) {

@@ -44,6 +44,7 @@ export default defineEval({
             title: 'units',
             children: dashboardPlan(true),
             task: initialTask({
+              example: 'mission',
               goal: 'Flight dashboard with altitude, peak and first temperature above 80 °C'
             })
           })

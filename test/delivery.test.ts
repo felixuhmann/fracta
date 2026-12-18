@@ -154,7 +154,7 @@ test('maximum is checked against a finite numeric array including negative decim
 
 test('missing, oversized, malformed or incompatible files cannot be published', () => {
   for (const text of [undefined, '  ', 'bad', '{'.repeat(bytesLimit + 1)])
-    assert.throws(() => verify(analyze, { 'flight.json': text }, sources))
+    assert.throws(() => verify(analyze, text === undefined ? {} : { 'flight.json': text }, sources))
   assert.throws(() => verify(dashboard, { 'index.html': html }, {}))
   assert.throws(() => verify(task('view.html', 'dashboard'), { 'view.html': view }, sources))
   const wrongUnit = task('view.html', 'view')

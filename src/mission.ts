@@ -2,38 +2,51 @@ import { z } from 'zod'
 import { bytesLimit, type Contract, type Files } from './contracts.ts'
 import { fixture, parseCsv } from './delivery.ts'
 
-export const limits = z.strictObject({
-  starts: z.int().min(1).max(40).default(40),
-  nodes: z.int().min(1).max(12).default(12),
-  depth: z.int().min(0).max(3).default(3),
-  revisions: z.int().min(0).max(10).default(1),
-  maxBytes: z.int().min(1).max(bytesLimit).default(bytesLimit),
-  spending: z.number().positive().nullable().default(null)
+const ranges = z.strictObject({
+  starts: z.int().min(1).max(200),
+  nodes: z.int().min(1).max(60),
+  depth: z.int().min(0).max(8),
+  revisions: z.int().min(0).max(10),
+  retries: z.int().min(0).max(5),
+  maxBytes: z.int().min(1).max(bytesLimit),
+  spending: z.number().positive().nullable(),
+  running: z.int().min(1).max(8),
+  outstanding: z.int().min(1).max(16),
+  queueSeconds: z.int().min(1).max(1800),
+  turnSeconds: z.int().min(1).max(1800)
 })
+export const defaults: z.infer<typeof ranges> = {
+  starts: 40,
+  nodes: 12,
+  depth: 3,
+  revisions: 1,
+  retries: 1,
+  maxBytes: bytesLimit,
+  spending: null,
+  running: 2,
+  outstanding: 4,
+  queueSeconds: 90,
+  turnSeconds: 90
+}
+export const limits = ranges.partial().transform((values) => ({ ...defaults, ...values }))
 const sources = {
   csv: z.string().max(bytesLimit).optional(),
   numbers: z.array(z.number()).min(1).max(1000).optional()
 }
 export const createBody = z.strictObject({
-  goal: z.string().trim().min(1).max(600),
+  goal: z.string().trim().min(1).max(16000),
+  model: z.string().trim().min(1).max(160).optional(),
+  context: z.string().trim().max(32000).optional(),
+  example: z.enum(['mission', 'numbers']).optional(),
   ...sources,
   limits: limits.prefault({})
 })
 export const resumeBody = z.strictObject({
   revision: z.int().positive(),
   ...sources,
-  limits: z
-    .strictObject({
-      starts: limits.shape.starts.removeDefault().optional(),
-      nodes: limits.shape.nodes.removeDefault().optional(),
-      depth: limits.shape.depth.removeDefault().optional(),
-      revisions: limits.shape.revisions.removeDefault().optional(),
-      maxBytes: limits.shape.maxBytes.removeDefault().optional(),
-      spending: limits.shape.spending.removeDefault().optional()
-    })
-    .optional(),
-  resolution: z.string().trim().min(1).max(600).optional(),
-  affected: z.array(z.string()).min(2).max(12).optional()
+  limits: ranges.partial().optional(),
+  resolution: z.string().trim().min(1).max(16000).optional(),
+  affected: z.array(z.string()).min(2).max(60).optional()
 })
 
 export const csvFile = { from: 'source', artifact: 'flight.csv', schema: 'csv-v1', timeUnit: 's' } as const
@@ -43,9 +56,25 @@ const example = { ...telemetry, artifact: 'fixture.json', from: 'source' } as co
 const display = { artifact: 'view.html', schema: 'view-v1', timeUnit: 's' } as const
 const analysis: Contract['checks'] = ['flight-schema', 'peak-matches-samples', 'first-temp-above-80']
 
-export function initialTask({ goal, csv, numbers }: z.input<typeof createBody>): Contract {
+export function initialTask({
+  goal,
+  csv,
+  numbers,
+  example: kind,
+  context
+}: z.input<typeof createBody>): Contract {
   if (csv !== undefined && numbers) throw Error('Choose one input type')
-  if (numbers || (!csv && /\b(maximum|max|largest|greatest)\b/i.test(goal) && !/altitude/i.test(goal))) {
+  if (!kind && !numbers && csv === undefined)
+    return {
+      id: 'root',
+      goal,
+      inputs: context
+        ? [{ from: 'source', artifact: 'context.txt', schema: 'text-v1', timeUnit: 'none' }]
+        : [],
+      outputs: [{ artifact: 'answer.md', schema: 'markdown-v1', timeUnit: 'none' }],
+      checks: ['document']
+    }
+  if (kind === 'numbers' || numbers) {
     return {
       id: 'root',
       goal,
@@ -54,8 +83,6 @@ export function initialTask({ goal, csv, numbers }: z.input<typeof createBody>):
       checks: ['maximum']
     }
   }
-  if (!/dashboard|flight|altitude|mission|telemetry/i.test(goal))
-    throw Error('Choose a flight dashboard or a numeric maximum')
   return {
     id: 'root',
     goal,
@@ -67,9 +94,10 @@ export function initialTask({ goal, csv, numbers }: z.input<typeof createBody>):
 
 export function inputFiles(
   task: Contract,
-  input: Pick<z.infer<typeof createBody>, 'csv' | 'numbers'>
+  input: Pick<z.infer<typeof createBody>, 'csv' | 'numbers' | 'context'>
 ): Files {
   const { csv, numbers } = input
+  if (task.checks.includes('document')) return input.context ? { 'context.txt': input.context } : {}
   if (task.checks.includes('maximum')) {
     if (csv !== undefined) throw Error('Expected numbers')
     return numbers ? { 'numbers.json': JSON.stringify(numbers) } : {}

@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import type { Driver, Files, Job, Outcome, Session, TurnEvent } from './contracts.ts'
+import { TurnQueue } from './queue.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Driver, Files, Job, Outcome, Session, Admission } from './contracts.ts'
 import { dashboardPlan, telemetryPlan } from './mission.ts'
 import { assemble, flight, parseCsv, view } from './delivery.ts'
 
@@ -74,70 +75,19 @@ export function simulate(job: Job): Outcome {
 }
 
 export class FixtureDriver implements Driver {
-  private running = 0
-  private pending: Array<() => void> = []
-  private sessions = new Map<string, Session>()
+  private queue = new TurnQueue()
   constructor(
     private delay = 350,
     private respond: (job: Job) => Outcome = simulate
   ) {}
-  async open(job: Job): Promise<Session> {
-    const id = randomUUID()
-    let cancelled = false
-    const events: TurnEvent[] = []
-    let notify: ((e: TurnEvent) => Promise<void>) | undefined
-    let chain = Promise.resolve()
-    const emit = (type: TurnEvent['type']) => {
-      const e = { type, index: events.length, turnId: id }
-      events.push(e)
-      const sink = notify
-      if (sink) chain = chain.then(() => sink(e))
-    }
-    const result = Promise.withResolvers<Outcome>()
-    const start = () => {
-      this.running++
-      emit('started')
-      setTimeout(() => {
-        try {
-          result.resolve(this.respond(job))
-        } catch {
-          result.resolve({ status: 'failed', text: '', files: {} })
-        }
-        this.running--
-        this.pending.shift()?.()
-      }, this.delay)
-    }
-    const session: Session = {
-      id,
-      wait: async (index, sink) => {
-        for (const e of events) if (e.index >= index) chain = chain.then(() => sink(e))
-        notify = sink
-        const outcome = await result.promise
-        await chain
-        this.sessions.delete(id)
-        return outcome
-      },
-      stop: async () => {
-        const i = this.pending.indexOf(start)
-        if (i >= 0 && !cancelled) {
-          this.pending.splice(i, 1)
-          cancelled = true
-          result.resolve({ status: 'cancelled', text: '', files: {} })
-        }
-      }
-    }
-    this.sessions.set(id, session)
-    if (this.running < 2) start()
-    else {
-      this.pending.push(start)
-      emit('queued')
-    }
-    return session
+  async open(job: Job, admission?: Admission): Promise<Session> {
+    return this.queue.submit(admission?.running ?? 2, async () => {
+      await sleep(this.delay)
+      return this.respond(job)
+    })
   }
   async recover(job: Job, id?: string): Promise<Session> {
-    const existing = id && this.sessions.get(id)
-    if (existing) return existing
-    return { id: id ?? job.title, stop: async () => {}, wait: async () => this.respond(job) }
+    return { id: id ?? 'local-' + job.title, stop: async () => {}, wait: async () => this.respond(job) }
   }
   async publish() {}
 }

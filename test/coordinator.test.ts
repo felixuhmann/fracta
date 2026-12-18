@@ -39,7 +39,7 @@ function setup(respond: (job: Job) => Outcome = simulate, delay = 1) {
   })
   const c = new Coordinator(
     {
-      open: (job) => driver.open(job),
+      open: (job, admission) => driver.open(job, admission),
       recover: (job, id) => driver.recover(job, id),
       publish: async (f) => {
         published.push(f)
@@ -100,7 +100,7 @@ test('reject incompatible units before descent, grade pending tasks and bind ver
 })
 test('missing source regrades against a version and retains spent starts', async () => {
   const { c } = setup()
-  const { id } = await c.create(owner, { goal: maximum.goal })
+  const { id } = await c.create(owner, { goal: maximum.goal, example: 'numbers' })
   const blocked = await until(c, id, 'blocked')
   await assert.rejects(c.resume(owner, id, { revision: 1, numbers: [9] }), /Stale/)
   await c.resume(owner, id, { revision: blocked.revision, numbers: [9] })
@@ -357,4 +357,122 @@ test('a new handoff across branches regrades the affected cousins but preserves 
     after.nodes.find((n) => n.id === 'parse')!.outputs,
     before.nodes.find((n) => n.id === 'parse')!.outputs
   )
+})
+
+const prompt = {
+  goal: 'Explain the maximum reading on this dashboard in a short memo.',
+  context: 'Traffic peaked at 8 am.',
+  model: 'grok-test'
+}
+function completed(value: unknown, files: Job['files'] = {}): Outcome {
+  return { status: 'completed', text: JSON.stringify(value), files }
+}
+test('a free-form prompt can split, synthesize and repair an answer before publication', async () => {
+  const { c, jobs, published } = setup((job) => {
+    const { role, task, revision, candidate } = job
+    if (role === 'grader' && task.id === 'root')
+      return completed({ decision: 'split', evidence: 'Draft the findings first.' })
+    if (role === 'planner') {
+      const part = { ...task.outputs[0], artifact: 'part-notes.md' }
+      const children = [
+        { ...task, id: 'notes', goal: 'Extract the main facts.', outputs: [part] },
+        { ...task, id: 'memo', goal: 'Write a memo from the facts.', inputs: [{ ...part, from: 'notes' }] }
+      ]
+      return completed({ children, coverage: 'Extract facts then write.' })
+    }
+    if (role === 'reviewer')
+      return completed({
+        approved: !candidate || revision > 1,
+        evidence: candidate && revision === 1 ? 'Include the time.' : 'Complete.'
+      })
+    if (role === 'worker') {
+      const text =
+        task.id === 'notes' ? '8 am' : revision === 1 ? 'No time given.' : 'Peak traffic was at 8 am.'
+      return completed({ report: 'Done' }, { [task.outputs[0].artifact]: text })
+    }
+    return simulate(job)
+  })
+  const { id } = await c.create(owner, { ...prompt, limits: { starts: 8, turnSeconds: 123 } })
+  const paused = await until(c, id, 'paused')
+  assert.equal(paused.starts, 8)
+  assert.deepEqual(
+    published.map((f) => f.name),
+    ['part-notes.md']
+  )
+  assert.ok(jobs.every((j) => j.turnSeconds === 123))
+  assert.equal(jobs[0].reference, prompt.context)
+  assert.equal(jobs[1].reference, prompt.context)
+  assert.deepEqual(jobs.at(-1)?.candidate, {
+    goal: prompt.goal,
+    context: prompt.context,
+    answer: 'No time given.'
+  })
+  await c.resume(owner, id, { revision: paused.revision, limits: { starts: 10 } })
+  const done = await until(c, id, 'completed')
+  const repaired = jobs.at(-2)!
+  assert.equal(repaired.task.id, 'memo')
+  assert.equal(repaired.feedback, 'Include the time.')
+  assert.deepEqual(repaired.files, { 'part-notes.md': '8 am' })
+  assert.equal(done.starts, 10)
+  assert.equal(done.nodes.length, 3)
+  assert.equal(c.download(owner, id, done.nodes[0].outputs[0].key).content, 'Peak traffic was at 8 am.')
+  assert.ok(!published.some((f) => f.content === 'No time given.'))
+})
+test('a clarification reaches both the worker and the independent answer review', async () => {
+  const { c, jobs } = setup((job) => {
+    if (!job.clarifications)
+      return completed({ decision: 'blocked', evidence: 'No audience given', question: 'Who is this for?' })
+    if (job.role === 'worker') return completed({ report: 'Done' }, { 'answer.md': 'For the morning class.' })
+    return simulate(job)
+  })
+  const { id } = await c.create(owner, prompt)
+  const paused = await until(c, id, 'paused')
+  assert.match(paused.reason!, /Who is this for/)
+  await c.resume(owner, id, { revision: paused.revision, resolution: 'The morning class' })
+  await until(c, id, 'completed')
+  assert.deepEqual(
+    jobs.slice(1).map((j) => j.role),
+    ['grader', 'worker', 'reviewer']
+  )
+  for (const job of jobs.slice(1)) assert.deepEqual(job.clarifications, ['The morning class'])
+})
+test('zero retries stops at the first invalid response', async () => {
+  const { c } = setup(() => completed({ invalid: true }))
+  const { id } = await c.create(owner, { ...prompt, limits: { retries: 0 } })
+  assert.equal((await until(c, id, 'paused')).starts, 1)
+})
+test('configured running and outstanding limits leave excess work in the tree', async () => {
+  const { c } = setup(simulate, 100)
+  const runs = await Promise.all(
+    Array.from({ length: 3 }, () => c.create(owner, { ...maximum, limits: { running: 1, outstanding: 2 } }))
+  )
+  await sleep(10)
+  assert.deepEqual(
+    runs.map((r) => c.get(owner, r.id).nodes[0].status),
+    ['running', 'queued', 'ready']
+  )
+  await Promise.all(runs.map((r) => c.cancel(owner, r.id)))
+})
+test('an interrupted xAI turn counts once and waits for explicit resume after a restart', async () => {
+  const store = memory()
+  const original = new Coordinator(new FixtureDriver(80), store)
+  const { id } = await original.create(owner, prompt)
+  await sleep(10)
+  const saved = memory()
+  await saved.save(store.records.get(id)!)
+  await original.cancel(owner, id)
+  const restored = new Coordinator(
+    new FixtureDriver(1, (job) =>
+      job.role === 'worker' ? completed({ report: 'Done' }, { 'answer.md': 'Recovered.' }) : simulate(job)
+    ),
+    saved
+  )
+  await restored.restore()
+  const paused = restored.get(owner, id)
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.starts, 1)
+  assert.equal(paused.cost, null)
+  assert.match(paused.reason!, /may have been billed/)
+  await restored.resume(owner, id, { revision: paused.revision, resolution: 'Retry' })
+  assert.equal((await until(restored, id, 'completed')).starts, 4)
 })

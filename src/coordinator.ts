@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { reply, type Driver, type Files, type Outcome, type Session, type TurnEvent } from './contracts.ts'
 import { assemble, verify, view } from './delivery.ts'
-import { createBody, resumeBody, limits, inputFiles } from './mission.ts'
+import { createBody, resumeBody, limits, inputFiles, defaults } from './mission.ts'
 import {
   binding,
   children,
@@ -19,6 +19,9 @@ import {
 } from './state.ts'
 import { approve, checkProposal, correct, pause, ready, reopen, revoke, schedule } from './planning.ts'
 
+function admission(run: Run) {
+  return { owner: run.owner, model: run.model, running: run.limits.running }
+}
 export interface Storage {
   load(): Promise<Run[]>
   save(run: Run): Promise<void>
@@ -44,7 +47,7 @@ export class Coordinator {
   constructor(
     private driver: Driver,
     private store: Storage,
-    private timeout = 90000,
+    private timeout?: number,
     private track: (p: Promise<void>) => void = (p) =>
       void p.catch(() => console.error('Background task failed'))
   ) {}
@@ -90,6 +93,7 @@ export class Coordinator {
   }
   async restore() {
     for (const run of await this.store.load()) {
+      run.limits = { ...defaults, ...run.limits }
       this.runs.set(run.id, run)
       this.order = Math.max(
         this.order,
@@ -100,7 +104,18 @@ export class Coordinator {
     const attached: Array<[Run, Attempt, Session]> = []
     for (const run of this.runs.values()) {
       for (const a of run.attempts.filter((a) => a.phase !== 'finished')) {
-        const session = await this.driver.recover(a.job, a.sessionId).catch(() => null)
+        if (run.model) {
+          a.phase = 'finished'
+          if (!a.revoked) {
+            run.nodes[a.job.task.id].status = 'paused'
+            pause(
+              run,
+              'Interrupted xAI request. Reconnect and confirm a retry in Resolution. The previous request may have been billed.'
+            )
+          }
+          continue
+        }
+        const session = await this.driver.recover(a.job, a.sessionId, admission(run)).catch(() => null)
         if (!session) this.uncertain(run, a)
         else attached.push([run, a, session])
       }
@@ -181,10 +196,12 @@ export class Coordinator {
       run.limits = updated
       run.status = 'running'
       run.reason = undefined
+      if (input.resolution && run.nodes.root.task.checks.includes('document'))
+        (run.clarifications ??= []).push(input.resolution)
       for (const n of nodes.filter((n) => n.status === 'paused')) {
         n.retries = 0
         if (n.role !== 'reviewer') n.revision++
-        n.feedback = [n.feedback, input.resolution].filter(Boolean).join(' ')
+        if (!run.clarifications) n.feedback = [n.feedback, input.resolution].filter(Boolean).join(' ')
         schedule(n, n.role!, this.next())
       }
       log(run, 'Resumed with revision ' + input.revision)
@@ -228,9 +245,10 @@ export class Coordinator {
       )
       .sort((a, b) => a.n.order - b.n.order)
     for (const { run, n } of eligible) {
-      if (this.attempts().length >= 4) break
+      if (this.attempts().length >= run.limits.outstanding) continue
+      if (!run.model && run.limits.running === 1 && run.attempts.some((a) => a.phase !== 'finished')) continue
       if (run.status !== 'running') continue
-      if (n.role === 'reviewer') {
+      if (n.role === 'reviewer' && !n.candidate) {
         try {
           const problem = checkProposal(run, n)
           if (problem) {
@@ -260,12 +278,22 @@ export class Coordinator {
       const a: Attempt = {
         order: this.next(),
         phase: 'opening',
-        deadline: Date.now() + this.timeout,
+        deadline: Date.now() + (this.timeout ?? run.limits.queueSeconds * 1000),
         index: -1,
         bindings,
         job: {
           title,
           role,
+          turnSeconds: run.limits.turnSeconds,
+          reference: role !== 'worker' && !n.candidate ? files['context.txt'] : undefined,
+          clarifications: run.clarifications?.slice(),
+          candidate: n.candidate
+            ? {
+                goal: run.nodes.root.task.goal,
+                answer: n.candidate.answer,
+                context: run.sources['context.txt']
+              }
+            : undefined,
           task: n.task,
           revision: n.revision,
           missing,
@@ -321,7 +349,9 @@ export class Coordinator {
   }
   private async start(run: Run, a: Attempt) {
     this.arm(run, a)
-    const session = await this.driver.open(a.job).catch(() => this.driver.recover(a.job).catch(() => null))
+    const session = await this.driver
+      .open(a.job, admission(run))
+      .catch(() => this.driver.recover(a.job, undefined, admission(run)).catch(() => null))
     if (session) await this.follow(run, a, session)
     else await this.write(() => this.uncertain(run, a))
   }
@@ -350,7 +380,7 @@ export class Coordinator {
         } else if (!a.revoked) {
           if (e.type === 'started') {
             a.phase = 'running'
-            a.deadline = Date.now() + this.timeout
+            a.deadline = Date.now() + (this.timeout ?? run.limits.turnSeconds * 1000)
             this.arm(run, a)
           }
           run.nodes[a.job.task.id].status = a.phase === 'running' ? 'running' : 'queued'
@@ -362,7 +392,7 @@ export class Coordinator {
       outcome = await session.wait(a.index + 1, emit)
     } catch {
       try {
-        const restored = await this.driver.recover(a.job, session.id)
+        const restored = await this.driver.recover(a.job, session.id, admission(run))
         if (!restored) throw Error()
         outcome = await restored.wait(a.index + 1, emit)
       } catch {
@@ -392,7 +422,7 @@ export class Coordinator {
         await this.apply(run, n, a, outcome)
       } catch (error) {
         n.feedback = (error as Error).message
-        if (n.retries++ === 0) {
+        if (n.retries++ < run.limits.retries) {
           log(run, n.task.id + ' retry. ' + n.feedback)
           schedule(n, a.job.role, this.next())
         } else {
@@ -461,6 +491,18 @@ export class Coordinator {
       }
       case 'reviewer': {
         const review = reply(role, outcome.text)
+        if (n.candidate) {
+          const candidate = n.candidate
+          if (!review.approved) {
+            n.candidate = undefined
+            correct(run, n, 'worker', review.evidence, this.next())
+          } else {
+            log(run, 'Answer review passed. ' + review.evidence)
+            await this.publish(run, n, { 'answer.md': candidate.answer }, candidate.sessionId)
+            n.candidate = undefined
+          }
+          return
+        }
         if (!review.approved) correct(run, n, 'planner', review.evidence, this.next())
         else {
           try {
@@ -497,6 +539,12 @@ export class Coordinator {
           correct(run, n, 'worker', (error as Error).message, this.next())
           return
         }
+        if (n.task.outputs.some((o) => o.artifact === 'answer.md')) {
+          n.candidate = { answer: outcome.files['answer.md'], sessionId: a.sessionId }
+          n.retries = 0
+          schedule(n, 'reviewer', this.next())
+          return
+        }
         await this.publish(run, n, outcome.files, a.sessionId)
       }
     }
@@ -506,7 +554,11 @@ export class Coordinator {
     const outputs = n.task.outputs.map(({ artifact: name }) => {
       const content = files[name]!
       const hash = digest(content)
-      const mime = name.endsWith('.html') ? 'text/html' : 'application/json'
+      const mime = name.endsWith('.md')
+        ? 'text/markdown'
+        : name.endsWith('.html')
+          ? 'text/html'
+          : 'application/json'
       return {
         key: [run.id, n.task.id, n.revision, name, hash].join('.'),
         content,

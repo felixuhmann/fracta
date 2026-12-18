@@ -9,16 +9,20 @@ export const filenames = [
   'view.html',
   'index.html',
   'result.json',
-  'numbers.json'
+  'numbers.json',
+  'answer.md',
+  'context.txt'
 ] as const
-export type Files = Partial<Record<(typeof filenames)[number], string>>
+const part = z.string().regex(/^part-[a-z][a-z0-9-]{0,39}\.md$/)
+export const filename = z.union([z.enum(filenames), part])
+export type Files = Record<string, string>
 const id = z
   .string()
   .regex(/^[a-z][a-z0-9-]{0,39}$/)
   .refine((s) => !['source', 'constructor', 'prototype'].includes(s))
 const reason = z.string().trim().min(1).max(600)
 export const file = z.strictObject({
-  artifact: z.enum(filenames),
+  artifact: filename,
   schema: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   timeUnit: z.enum(['s', 'ms', 'none'])
 })
@@ -29,11 +33,12 @@ export const checks = [
   'first-temp-above-80',
   'view',
   'dashboard',
-  'maximum'
+  'maximum',
+  'document'
 ] as const
 export const contract = z.strictObject({
   id,
-  goal: reason,
+  goal: z.string().trim().min(1).max(16000),
   inputs: z.array(file.extend({ from: z.union([id, z.literal('source')]) })).max(8),
   outputs: z.array(file).min(1).max(6),
   checks: z.array(z.enum(checks)).min(1).max(8)
@@ -49,17 +54,48 @@ export const responses = {
   reviewer: z.strictObject({ approved: z.boolean(), evidence: reason }),
   worker: z.strictObject({ report: reason })
 }
+const markdown = file.extend({
+  artifact: z.union([z.literal('answer.md'), part]),
+  schema: z.literal('markdown-v1'),
+  timeUnit: z.literal('none')
+})
+export const documentChild = contract.extend({
+  inputs: z
+    .array(
+      z.union([
+        markdown.extend({ from: id }),
+        z.strictObject({
+          from: z.literal('source'),
+          artifact: z.literal('context.txt'),
+          schema: z.literal('text-v1'),
+          timeUnit: z.literal('none')
+        })
+      ])
+    )
+    .max(8),
+  outputs: z.array(markdown).length(1),
+  checks: z.array(z.literal('document')).length(1)
+})
+const documentPlan = responses.planner.extend({ children: z.array(documentChild).min(2).max(32) })
+export function roleSchema(role: Role, task: Contract) {
+  return role === 'planner' && task.checks.includes('document') ? documentPlan : responses[role]
+}
+
 export type Role = keyof typeof responses
 export type Job = {
   title: string
   role: Role
   task: Contract
   revision: number
+  candidate?: { goal: string; answer: string; context?: string }
   children?: Contract[]
   evidence?: string
   feedback?: string
   files: Files
   missing: string[]
+  reference?: string
+  clarifications?: string[]
+  turnSeconds?: number
   maxBytes: number
 }
 export type Usage = { tokens: number; cost: number | null }
@@ -86,9 +122,10 @@ export type Publication = {
   digest: string
   sessionId?: string
 }
+export type Admission = { owner: string; model?: string; running: number }
 export interface Driver {
-  open(job: Job): Promise<Session>
-  recover(job: Job, sessionId?: string): Promise<Session | null>
+  open(job: Job, admission: Admission): Promise<Session>
+  recover(job: Job, sessionId?: string, admission?: Admission): Promise<Session | null>
   publish(file: Publication): Promise<void>
 }
 export function reply<R extends Role>(role: R, text: string): z.output<(typeof responses)[R]> {

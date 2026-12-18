@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -104,13 +104,15 @@ export async function host(
         res.writeHead(200, { 'content-type': staticFiles.get(path) + '; charset=utf-8' }).end(content)
         return
       }
-      if (method === 'GET' && path === '/mode') {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ live }))
-        return
-      }
-      if ((method !== 'GET' && method !== 'POST') || !endpoints[method].test(path))
+      const settings =
+        (path === '/mode' && method === 'GET') ||
+        (path === '/connection' && ['POST', 'DELETE'].includes(method))
+      if (!settings && ((method !== 'GET' && method !== 'POST') || !endpoints[method].test(path)))
         return fail(404, 'Unknown route')
-      const headers: Record<string, string> = { ...privateHeaders, 'x-fracta-owner': owner }
+      const headers: Record<string, string> = {
+        ...privateHeaders,
+        'x-fracta-owner': createHash('sha256').update(owner).digest('hex')
+      }
       const cursor = req.headers['last-event-id']
       if (typeof cursor === 'string') headers['last-event-id'] = cursor
       let body: string | undefined
@@ -121,7 +123,7 @@ export async function host(
         let size = 0
         for await (const chunk of req) {
           size += chunk.length
-          if (size > 256 * 1024) return fail(413, 'Request too large')
+          if (size > (path === '/connection' ? 2048 : 256 * 1024)) return fail(413, 'Request too large')
           chunks.push(chunk)
         }
         body = Buffer.concat(chunks).toString()

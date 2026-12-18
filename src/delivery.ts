@@ -95,10 +95,24 @@ const checkedFile: Record<Contract['checks'][number], keyof Files> = {
   'first-temp-above-80': 'flight.json',
   view: 'view.html',
   dashboard: 'index.html',
-  maximum: 'result.json'
+  maximum: 'result.json',
+  document: 'answer.md'
 }
 
 export function verify(task: Contract, outputs: Files, sources: Files): void {
+  if (task.checks.includes('document')) {
+    if (task.outputs.length !== 1) throw Error('Expected one document')
+    const file = task.outputs[0]
+    const text = required(outputs, file.artifact)
+    if (
+      !file.artifact.endsWith('.md') ||
+      file.schema !== 'markdown-v1' ||
+      file.timeUnit !== 'none' ||
+      text.includes('\0')
+    )
+      throw Error('Expected a Markdown document')
+    return
+  }
   for (const check of task.checks) {
     if (!task.outputs.some((o) => o.artifact === checkedFile[check]))
       throw Error(`Missing output for ${check}`)
