@@ -22,6 +22,7 @@ export function WorkspaceRouter({ children }: { children: ReactElement }) {
     <HashRouter>
       <Routes>
         <Route path="/new" element={children} />
+        <Route path="/traces/:traceId" element={children} />
         <Route path="/runs/:runId" element={children} />
         <Route path="*" element={<Redirect />} />
       </Routes>
@@ -30,7 +31,7 @@ export function WorkspaceRouter({ children }: { children: ReactElement }) {
 }
 
 export function useWorkspace() {
-  const { runId } = useParams()
+  const { runId, traceId } = useParams()
   const { state } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
@@ -52,6 +53,8 @@ export function useWorkspace() {
   }
   return {
     runId,
+    traceId,
+    trace: (id: string) => navigate('/traces/' + id),
     view,
     taskId: params.get('task'),
     setView: (view: View) => select('view', view === 'Graph' ? null : view.toLowerCase()),

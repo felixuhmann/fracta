@@ -1,10 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { contract, type Contract, type Files } from './contracts.ts'
+import {
+  progress,
+  eventSchema,
+  nodeStatus,
+  role,
+  runStatus,
+  contract,
+  type Contract,
+  type Files
+} from './contracts.ts'
 import { dependencies, initialTask, inputFiles, createBody, ranges } from './mission.ts'
 
-const role = z.enum(['grader', 'planner', 'reviewer', 'worker'])
 const text = z.string().optional()
 const files = z.record(z.string(), z.string())
 const proposal = z.array(contract).optional()
@@ -42,18 +50,7 @@ const taskNode = z.object({
   revision: z.int(),
   corrections: z.int(),
   retries: z.int(),
-  status: z.enum([
-    'ready',
-    'opening',
-    'queued',
-    'running',
-    'blocked',
-    'waiting for input',
-    'assembling',
-    'completed',
-    'cancelled',
-    'paused'
-  ]),
+  status: nodeStatus,
   role: role.optional(),
   order: z.int(),
   approved: z.boolean().optional(),
@@ -76,24 +73,13 @@ const attempt = z.object({
   tool: z.boolean().optional(),
   bindings: files
 })
-const progress = z.union([
-  z.object({ startId: z.int().positive(), thinking: z.literal(true) }),
-  z.object({ startId: z.int().positive(), bytes: z.int().positive() })
-])
-const traceSchema = z.object({
-  nodeId: z.string(),
-  revision: z.int(),
-  role: role.or(z.enum(['orchestrator', 'user'])),
-  kind: z.enum(['start', 'tool', 'reply', 'notice']),
-  text: z.string()
-})
 export const runSchema = z.object({
   id: z.uuid(),
   owner: z.string(),
   model: text,
   clarifications: z.array(z.string()).optional(),
   revision: z.int(),
-  status: z.enum(['running', 'blocked', 'paused', 'completed', 'cancelled']),
+  status: runStatus,
   reason: text,
   limits: ranges,
   sources: files,
@@ -108,20 +94,12 @@ export const runSchema = z.object({
       reason: z.string()
     })
   ),
-  events: z.array(
-    z.object({
-      id: z.int(),
-      message: z.string(),
-      time: z.number(),
-      trace: traceSchema.optional(),
-      progress: progress.optional()
-    })
-  )
+  events: z.array(eventSchema)
 })
 export type Run = z.infer<typeof runSchema>
 export type Node = z.infer<typeof taskNode>
 export type Attempt = z.infer<typeof attempt>
-export type Trace = z.infer<typeof traceSchema>
+export type Trace = NonNullable<Run['events'][number]['trace']>
 export function digest(bytes: string) {
   return createHash('sha256').update(bytes).digest('hex')
 }

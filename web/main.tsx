@@ -29,6 +29,8 @@ import { RoleBadge, tasksFor, type Task } from './tasks'
 import { useRun, type Snapshot } from './use-run'
 import { Header, Outline, TaskSearch, type Panel } from './navigation'
 import { WorkspaceRouter, useWorkspace } from './routes'
+import { TracePicker, ExportTrace } from './traces'
+import type { Recording } from '../src/trace'
 import { useReplay } from './replay'
 import { Composer } from './composer'
 import './style.css'
@@ -38,12 +40,25 @@ const Graph = lazy(() => import('./graph').then((m) => ({ default: m.Graph })))
 const Transcript = lazy(() => import('./transcript').then((m) => ({ default: m.Transcript })))
 const limitKeys = Object.keys(defaults) as (keyof Snapshot['limits'])[]
 
-function Workspace({ email, route }: { email: string; route: ReturnType<typeof useWorkspace> }) {
+type LocalTrace = { id: string; recording: Recording; demo: boolean }
+function Workspace({
+  email,
+  route,
+  local,
+  setLocal
+}: {
+  email: string
+  route: ReturnType<typeof useWorkspace>
+  local?: LocalTrace
+  setLocal: (trace: LocalTrace) => void
+}) {
   const { view, setView, runId, taskId } = route
   const api = useRun(runId, route.started)
   const { mode, busy } = api
   const { setOpenMobile } = useSidebar()
-  const { run, active: replaying, controls } = useReplay(api.run)
+  const recording = local?.recording
+  const current = recording?.current ?? api.run
+  const { run, active: replaying, controls } = useReplay(current, recording?.frames)
   const [panel, setPanel] = useState<Panel>(null)
   const [context, setContext] = useState('')
   const [reference, setReference] = useState(false)
@@ -103,7 +118,12 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
           <SidebarHeader>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton id="new" isActive={!runId} disabled={busy} onClick={() => choose()}>
+                <SidebarMenuButton
+                  id="new"
+                  isActive={!runId && !local}
+                  disabled={busy}
+                  onClick={() => choose()}
+                >
                   <Plus />
                   New run
                 </SidebarMenuButton>
@@ -158,7 +178,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
             <AccountMenu email={email} />
           </SidebarFooter>
         </Sidebar>
-        <main className={!runId ? 'new-run' : ''}>
+        <main className={!runId && !local ? 'new-run' : ''}>
           {runId && !run ? (
             busy ? (
               <output>Loading run…</output>
@@ -239,18 +259,33 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                   to start a run with your xAI key.
                 </p>
               )}
+              {route.traceId && (
+                <p className="hint">This local trace is no longer open. Load it again below.</p>
+              )}
+              <TracePicker
+                open={(recording, demo) => {
+                  const id = crypto.randomUUID()
+                  setLocal({ recording, demo, id })
+                  void route.trace(id)
+                }}
+              />
             </>
           ) : (
             <>
               <div className="eyebrow">
-                <strong>{replaying ? 'Replay' : 'Run'}</strong>
-                <span id="mode">{run.model ?? 'Grok SDK · Web tools'}</span>
+                <strong>
+                  {local ? (local.demo ? 'House demo' : 'Imported trace') : replaying ? 'Replay' : 'Run'}
+                </strong>
+                <span id="mode">
+                  {local ? 'Read-only · ' + (run.model ?? 'Grok SDK') : (run.model ?? 'Grok SDK · Web tools')}
+                </span>
                 <output id="status" className="status" data-status={run.status}>
                   {run.status}
                 </output>
+                {!replaying && current && <ExportTrace current={current} recording={recording} />}
               </div>
               <h1 className="run-title">{run.goal}</h1>
-              {paused && !replaying && (
+              {paused && !local && !replaying && (
                 <section className="resolution">
                   <h2>{question ? 'Input needed' : 'Run paused'}</h2>
                   <p id="reason">{question || run.reason}</p>
@@ -279,7 +314,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                 </section>
               )}
               <div id="result" className="actions">
-                {result && !replaying && (
+                {result && !local && !replaying && (
                   <>
                     <Button aria-label={'Preview ' + result.name} onClick={() => setPanel({ file: result })}>
                       <FileText />
@@ -290,7 +325,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                     <DownloadLink file={result} run={run} />
                   </>
                 )}
-                {replaying || finished ? (
+                {local || replaying || finished ? (
                   controls
                 ) : (
                   <Button id="cancel" disabled={busy} variant="outline" onClick={() => api.cancel()}>
@@ -354,15 +389,15 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
             </TabsList>
             <TabsContent value="transcript">
               <AsyncView name="transcript">
-                <Transcript task={selected} events={run.events} replay={replaying} />
+                <Transcript task={selected} events={run.events} replay={replaying || !!local} />
               </AsyncView>
               <p className="hint mt-4">
-                {replaying ? 'Playing recorded events.' : 'Explanations come from validated replies.'} Drafts
+                {local || replaying ? 'Recorded events.' : 'Explanations come from validated replies.'} Drafts
                 and internal reasoning stay private.
               </p>
             </TabsContent>
             <TabsContent value="details">
-              <TaskDetails task={selected} run={run} />
+              <TaskDetails task={selected} run={local ? undefined : run} />
             </TabsContent>
           </Tabs>
         </Modal>
@@ -410,10 +445,17 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
 function Account({ email }: { email: string }) {
   const [client] = useState(() => new QueryClient())
   const route = useWorkspace()
+  const [local, setLocal] = useState<LocalTrace>()
   return (
     <QueryClientProvider client={client}>
       <SidebarProvider className="flex-col" defaultOpen={!document.cookie.includes('sidebar_state=false')}>
-        <Workspace key={route.runId ?? 'new'} route={route} email={email} />
+        <Workspace
+          key={route.traceId ?? route.runId ?? 'new'}
+          route={route}
+          email={email}
+          local={local?.id === route.traceId ? local : undefined}
+          setLocal={setLocal}
+        />
       </SidebarProvider>
     </QueryClientProvider>
   )

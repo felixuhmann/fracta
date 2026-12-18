@@ -146,3 +146,37 @@ export function parseReply<T extends z.ZodType>(role: Role, schema: T, text: str
 export function reply<R extends Role>(role: R, text: string): z.output<(typeof responses)[R]> {
   return parseReply(role, responses[role], text) as z.output<(typeof responses)[R]>
 }
+
+export const role = z.enum(['grader', 'planner', 'reviewer', 'worker'])
+export const runStatus = z.enum(['running', 'blocked', 'paused', 'completed', 'cancelled'])
+export const nodeStatus = z.enum([
+  'ready',
+  'opening',
+  'queued',
+  'running',
+  'blocked',
+  'waiting for input',
+  'assembling',
+  'completed',
+  'cancelled',
+  'paused'
+])
+export const progress = z.union([
+  z.object({ startId: z.int().positive(), thinking: z.literal(true) }),
+  z.object({ startId: z.int().positive(), bytes: z.int().positive() })
+])
+export const eventSchema = z.object({
+  progress: progress.optional(),
+  id: z.int(),
+  message: z.string(),
+  time: z.number(),
+  trace: z
+    .object({
+      nodeId: z.string(),
+      revision: z.int(),
+      role: role.or(z.enum(['orchestrator', 'user'])),
+      kind: z.enum(['start', 'tool', 'reply', 'notice']),
+      text: z.string()
+    })
+    .optional()
+})

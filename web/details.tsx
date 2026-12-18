@@ -50,7 +50,7 @@ export function Preview({ run, file, close }: { run: Snapshot; file: Output; clo
   )
 }
 
-export function TaskDetails({ task, run }: { task: Task; run: Snapshot }) {
+export function TaskDetails({ task, run }: { task: Task; run?: Snapshot }) {
   const [preview, setPreview] = useState<Output>()
   return (
     <div className="stack">
@@ -91,17 +91,21 @@ export function TaskDetails({ task, run }: { task: Task; run: Snapshot }) {
       )}
       {!!task.outputs.length && (
         <section>
-          <h3>Verified outputs</h3>
-          {task.outputs.map((file) => (
-            <Button variant="outline" key={file.key} onClick={() => setPreview(file)}>
-              <FileText />
-              {file.name}
-              <ArrowUpRight />
-            </Button>
-          ))}
+          <h3>{run ? 'Verified outputs' : 'Recorded outputs'}</h3>
+          {task.outputs.map((file) =>
+            !run ? (
+              <p key={file.key}>{file.name}</p>
+            ) : (
+              <Button variant="outline" key={file.key} onClick={() => setPreview(file)}>
+                <FileText />
+                {file.name}
+                <ArrowUpRight />
+              </Button>
+            )
+          )}
         </section>
       )}
-      {preview && <Preview file={preview} run={run} close={() => setPreview(undefined)} />}
+      {run && preview && <Preview file={preview} run={run} close={() => setPreview(undefined)} />}
     </div>
   )
 }
