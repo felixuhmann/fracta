@@ -162,6 +162,8 @@ function Conversation({ task, events, replay }: Props) {
         </div>
         <ThreadPrimitive.Viewport
           className="transcript-feed"
+          scrollToBottomOnInitialize={live || replay}
+          autoScroll={live || replay}
           role="log"
           aria-label="Task conversation"
           tabIndex={0}

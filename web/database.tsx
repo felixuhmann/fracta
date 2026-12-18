@@ -100,7 +100,7 @@ function taskColumns(tasks: Task[]) {
       header: () => <ListTree />,
       cell: ({ getValue }) => getValue() || '—'
     }),
-    column.accessor((task) => [task.id, task.goal].join(' '), { id: 'details' })
+    column.accessor('id', {})
   ])
 }
 
@@ -112,7 +112,7 @@ export function Database({ tasks, inspect }: ViewProps) {
     columns,
     data: tasks,
     getRowId: (task) => task.id,
-    initialState: { expanded: true, columnVisibility: { details: false } },
+    initialState: { expanded: true, columnVisibility: { id: false } },
     state: { globalFilter: query.trim() },
     globalFilterFn: filterFn_includesString,
     defaultColumn: { sortFn: sortFn_text },
@@ -130,8 +130,8 @@ export function Database({ tasks, inspect }: ViewProps) {
   const count = table.getFilteredRowModel().rows.length
   return (
     <section className="database" aria-label="Task database">
-      <div className="flex items-center gap-2 py-3">
-        <Label className="table-search">
+      <div className="flex flex-wrap items-center gap-2 py-3">
+        <Label className="table-search max-sm:basis-full">
           <Search />
           <Input
             type="search"

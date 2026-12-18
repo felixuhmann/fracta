@@ -1,7 +1,8 @@
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Label } from '@/components/ui/label'
 import { setNonce } from 'get-nonce'
-import { StrictMode, Suspense, lazy, useMemo, useState } from 'react'
+import { StrictMode, lazy, useMemo, useState } from 'react'
+import { AsyncView } from './async-view'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CircleHelp, FileText, MessageSquare, Paperclip, Plus, SlidersHorizontal, X } from 'lucide-react'
@@ -35,6 +36,7 @@ import './style.css'
 const Database = lazy(() => import('./database').then((m) => ({ default: m.Database })))
 const Graph = lazy(() => import('./graph').then((m) => ({ default: m.Graph })))
 const Transcript = lazy(() => import('./transcript').then((m) => ({ default: m.Transcript })))
+const limitKeys = Object.keys(defaults) as (keyof Snapshot['limits'])[]
 
 function Workspace({ email, route }: { email: string; route: ReturnType<typeof useWorkspace> }) {
   const { view, setView, runId, taskId } = route
@@ -46,8 +48,8 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
   const [context, setContext] = useState('')
   const [reference, setReference] = useState(false)
   const [model, setModel] = useState('')
-  const [limits, setLimits] = useState<Snapshot['limits']>()
-  const settings = limits ?? run?.limits ?? defaults
+  const [draft, setDraft] = useState<{ revision?: number; limits: Snapshot['limits'] }>()
+  const settings = draft && draft.revision === run?.revision ? draft.limits : (run?.limits ?? defaults)
   const tasks = useMemo(() => tasksFor(run), [run])
   const selected = !panel && tasks.find((t) => t.id === taskId)
   const inspect = (task: Task) => {
@@ -57,6 +59,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
   }
   function close() {
     if (taskId && !panel) route.setTask(null)
+    if (panel === 'connection') api.clearConnectionError()
     setPanel(null)
   }
   function choose(id?: string) {
@@ -129,7 +132,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                       disabled={busy}
                     >
                       <MessageSquare />
-                      <span>{item.goal}</span>
+                      <span className="truncate">{item.goal}</span>
                       <span
                         aria-label={item.status}
                         className="status"
@@ -255,7 +258,11 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                   <Composer
                     key={run.revision}
                     resume
-                    allowEmpty={!!limits && !question}
+                    allowEmpty={
+                      run.status === 'paused' &&
+                      !question &&
+                      limitKeys.some((key) => settings[key] !== run.limits[key])
+                    }
                     busy={busy}
                     disabled={reconnect}
                     send={(resolution) =>
@@ -274,9 +281,11 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
               <div id="result" className="actions">
                 {result && !replaying && (
                   <>
-                    <Button onClick={() => setPanel({ file: result })}>
+                    <Button aria-label={'Preview ' + result.name} onClick={() => setPanel({ file: result })}>
                       <FileText />
-                      Preview {result.name}
+                      <span>
+                        Preview <span className="filename">{result.name}</span>
+                      </span>
                     </Button>
                     <DownloadLink file={result} run={run} />
                   </>
@@ -291,7 +300,7 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                 )}
               </div>
               <div className="workspace">
-                <Suspense fallback={<output>Opening {view}…</output>}>
+                <AsyncView key={view} name={view}>
                   {view === 'Graph' ? (
                     <Graph tasks={tasks} inspect={inspect} />
                   ) : view === 'Database' ? (
@@ -299,14 +308,14 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                   ) : (
                     <Timeline run={run} />
                   )}
-                </Suspense>
+                </AsyncView>
               </div>
               <div className="mobile-usage">
                 <Usage run={run} />
               </div>
             </>
           )}
-          {api.error && panel !== 'connection' && <p role="alert">{api.error}</p>}
+          {api.error && <p role="alert">{api.error}</p>}
           {api.notice && <output>{api.notice}</output>}
         </main>
       </div>
@@ -325,33 +334,35 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
           <Guardrails
             limits={settings}
             save={(value) => {
-              setLimits(value)
+              setDraft({ revision: run?.revision, limits: value })
               close()
             }}
           />
         </Modal>
       )}
       {selected && run && (
-        <Modal inspector title={selected.id === 'root' ? 'Root task' : selected.id} onClose={close}>
-          <div className="inspector-role">
-            <RoleBadge task={selected} />
-          </div>
+        <Modal
+          inspector
+          title={selected.id === 'root' ? 'Root task' : selected.id}
+          badge={<RoleBadge task={selected} />}
+          onClose={close}
+        >
           <Tabs defaultValue="transcript">
             <TabsList variant="line">
               <TabsTrigger value="transcript">Transcript</TabsTrigger>
               <TabsTrigger value="details">Details</TabsTrigger>
             </TabsList>
             <TabsContent value="transcript">
-              <Suspense fallback={<p>Opening transcript…</p>}>
+              <AsyncView name="transcript">
                 <Transcript task={selected} events={run.events} replay={replaying} />
-              </Suspense>
+              </AsyncView>
               <p className="hint mt-4">
                 {replaying ? 'Playing recorded events.' : 'Explanations come from validated replies.'} Drafts
                 and internal reasoning stay private.
               </p>
             </TabsContent>
             <TabsContent value="details">
-              <TaskDetails task={selected} open={(file) => setPanel({ file })} />
+              <TaskDetails task={selected} run={run} />
             </TabsContent>
           </Tabs>
         </Modal>

@@ -12,8 +12,9 @@ export type View = keyof typeof views
 
 export function TaskSearch({ tasks, inspect }: ViewProps) {
   const [query, setQuery] = useState('')
+  const search = query.trim().toLowerCase()
   const filtered = tasks.filter((t) =>
-    [t.title, t.goal, t.file, t.role, t.id].join(' ').toLowerCase().includes(query.toLowerCase())
+    [t.title, t.file, t.role, t.id].some((value) => value?.toLowerCase().includes(search))
   )
   return (
     <div className="stack">

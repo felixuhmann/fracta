@@ -137,6 +137,10 @@ header {
   background: color-mix(in srgb, var(--background) 92%, transparent);
   backdrop-filter: blur(14px);
 }
+header button,
+.actions [data-slot='button'] {
+  transition-property: background-color, border-color, color;
+}
 .brand {
   display: flex;
   align-items: center;
@@ -173,6 +177,11 @@ nav button {
   gap: 7px;
   font-weight: 500;
   min-height: 36px;
+  border-radius: 8px;
+  padding-inline: 8px;
+}
+nav button[aria-pressed='true'] {
+  background: var(--hover);
 }
 nav button:hover,
 nav button[aria-pressed='true'],
@@ -235,6 +244,7 @@ summary:hover {
   color: var(--foreground);
 }
 [data-slot='sidebar-menu-button'] .status {
+  flex: none;
   margin-left: auto;
 }
 [data-slot='sidebar-header'],
@@ -303,6 +313,7 @@ main {
   line-height: 16px;
   letter-spacing: 0;
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .eyebrow strong {
   text-transform: uppercase;
@@ -332,6 +343,22 @@ h1 {
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 28px;
+  container-type: inline-size;
+}
+@container (max-width: 555px) {
+  .actions :is(.filename, .replay-label) {
+    display: none;
+  }
+  #result > :is(button, a) {
+    flex: 1;
+    padding-inline: 6px;
+    gap: 5px;
+  }
+}
+@container (max-width: 330px) {
+  #result > :is(button, a) svg {
+    display: none;
+  }
 }
 .actions button svg {
   width: 15px;
@@ -360,6 +387,9 @@ h1 {
 }
 body:has(.expanded) {
   overflow: hidden;
+}
+body:has(.graph.expanded) :is(header, .shell > [data-slot='sidebar'], main > :not(.workspace)) {
+  visibility: hidden;
 }
 .stage {
   position: absolute;
@@ -435,6 +465,12 @@ body:has(.expanded) {
   font-size: 14px;
   font-weight: 550;
   letter-spacing: -0.025em;
+  line-height: 16px;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 .task code,
 .task .status {
@@ -585,20 +621,41 @@ select:focus {
   border-color: var(--muted);
 }
 .dialog {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  --inset: 24px;
   max-width: 94vw;
 
   background: var(--background);
   color: var(--foreground);
-  padding: 24px;
+  padding: var(--inset) 0 0;
   width: min(500px, 94vw);
   max-height: 90dvh;
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   box-shadow: 0 20px 70px #0003;
   border: 1px solid var(--border);
   border-radius: 24px;
   overflow-wrap: anywhere;
+}
+.dialog [data-slot='dialog-header'] {
+  margin: 0 var(--inset) 18px;
+  max-height: 25dvh;
+  overflow: auto;
+  flex: none;
+}
+.dialog-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px var(--inset) var(--inset);
+  scrollbar-width: thin;
+}
+.dialog-body:has(.setting) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 80px;
+}
+.dialog-body .sticky {
+  border-top: 1px solid var(--border);
 }
 .dialog.wide {
   width: min(900px, 94vw);
@@ -750,6 +807,9 @@ td code {
   color: var(--text);
   overflow-wrap: anywhere;
 }
+.timeline time {
+  white-space: nowrap;
+}
 time {
   color: var(--quiet);
   font-variant-numeric: tabular-nums;
@@ -836,8 +896,8 @@ time {
     transform: none;
     order: 3;
     width: 100%;
-    justify-content: center;
-    gap: 24px;
+    gap: 6px;
+    justify-content: space-evenly;
   }
   nav button svg.lucide {
     display: block;
@@ -868,7 +928,6 @@ time {
   .actions button,
   .actions a {
     font-size: 13px;
-    padding: 0 13px;
     height: 36px;
   }
   .workspace {
@@ -891,10 +950,19 @@ time {
     left: 12px;
   }
   .dialog {
-    padding: 18px;
+    --inset: 18px;
+  }
+  .timeline li {
+    gap: 14px;
   }
   .setting {
     gap: 10px;
+  }
+}
+@media (max-width: 350px) {
+  header .brand {
+    font-size: 0;
+    gap: 0;
   }
 }
 @media (max-width: 440px) {
@@ -928,11 +996,6 @@ time {
 .compact .task strong {
   font-size: 13px;
   line-height: 15px;
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
 }
 .compact .task code,
 .compact .task .status {
@@ -997,6 +1060,7 @@ time {
 .new-run h1 {
   font-size: clamp(32px, 3.4vw, 44px);
   margin: 22px 0 30px;
+  text-wrap: balance;
 }
 .run-title {
   font-size: clamp(24px, 2.3vw, 34px);
@@ -1008,6 +1072,7 @@ time {
   overflow-wrap: anywhere;
 }
 .composer {
+  container-type: inline-size;
   padding: 14px;
   border-radius: 24px;
   border: 1px solid var(--card-border);
@@ -1038,6 +1103,21 @@ time {
 }
 .composer-actions [type='submit'] {
   margin-left: auto;
+}
+@container (max-width: 510px) {
+  #draft .composer-actions:has(select) {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    row-gap: 8px;
+  }
+  #draft [data-slot='native-select-wrapper'] {
+    grid-area: 2 / 1 / 3 / 3;
+    max-width: 100%;
+  }
+  #draft [type='submit'] {
+    grid-row: 2;
+    grid-column: 2 / 4;
+  }
 }
 .composer-actions select,
 .playback select {
@@ -1100,14 +1180,6 @@ time {
 .dialog.inspector {
   width: min(620px, 94vw);
 }
-.inspector-role {
-  position: absolute;
-  right: 58px;
-  top: 26px;
-}
-.inspector [data-slot='dialog-header'] {
-  padding-right: 135px;
-}
 .inspector [data-slot='tabs-content'] {
   padding-top: 12px;
 }
@@ -1156,25 +1228,30 @@ time {
     font-size: 12px;
     gap: 5px;
   }
-  .composer-actions [data-slot='native-select-wrapper'] {
-    order: 3;
-  }
   .composer {
     padding: 10px;
   }
   .composer-actions {
     gap: 1px;
   }
+}
+@container (max-width: 500px) {
+  .playback {
+    display: grid;
+    grid-template-columns: repeat(3, 32px) 1fr auto;
+    gap: 8px 2px;
+  }
   .playback [data-slot='slider'] {
-    order: 5;
-    min-width: 100%;
+    grid-area: 2 / 1 / 3 / 5;
+    min-height: 24px;
   }
   .playback time {
-    font-size: 11px;
+    grid-area: 2 / 5;
+    justify-self: center;
+    font-size: 12px;
   }
-  .playback select {
-    max-width: 62px;
-    padding: 5px;
+  .playback button:last-child {
+    padding-inline: 8px;
   }
 }
 

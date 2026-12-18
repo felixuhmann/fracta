@@ -168,13 +168,14 @@ export function useRun(runId: string | undefined, started: (id: string) => void)
     }
   }
 
+  const connectionAction = write.variables?.type === 'connect' || write.variables?.type === 'disconnect'
   return {
     mode: mode.data ?? null,
     run,
     history: history.data ?? [],
     busy: mode.isLoading || detail.isLoading || pending > 0,
     error:
-      write.error?.message ||
+      (!connectionAction && write.error?.message) ||
       (detail.isLoadingError && 'Run unavailable') ||
       (mode.isLoadingError && 'Could not load the connection.') ||
       '',
@@ -184,6 +185,10 @@ export function useRun(runId: string | undefined, started: (id: string) => void)
       (mode.isRefetchError && 'Could not verify the connection.') ||
       (history.isError && 'Could not refresh run history.') ||
       '',
+    connectionError: connectionAction ? write.error?.message : undefined,
+    clearConnectionError: () => {
+      if (connectionAction && write.isError) write.reset()
+    },
     connect: (secret: string) => submit({ type: 'connect' }, secret.trim()),
     disconnect: () => submit({ type: 'disconnect' }),
     start: (input: Create) => submit({ type: 'start', input }),

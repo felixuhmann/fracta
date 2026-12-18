@@ -1,5 +1,6 @@
 import { Progress } from '@/components/ui/progress'
-import { lazy, Suspense } from 'react'
+import { lazy, useState } from 'react'
+import { AsyncView } from './async-view'
 import { useQuery } from '@tanstack/react-query'
 import ky from 'ky'
 import { Download, FileText, ArrowUpRight } from 'lucide-react'
@@ -16,9 +17,11 @@ function url(run: Snapshot, file: Output) {
 export function DownloadLink({ run, file }: { run: Snapshot; file: Output }) {
   return (
     <Button variant="outline" asChild>
-      <a href={url(run, file)} download={file.name}>
+      <a href={url(run, file)} download={file.name} aria-label={'Download ' + file.name}>
         <Download />
-        Download {file.name}
+        <span>
+          Download <span className="filename">{file.name}</span>
+        </span>
       </a>
     </Button>
   )
@@ -37,9 +40,9 @@ export function Preview({ run, file, close }: { run: Snapshot; file: Output; clo
         ) : data == null ? (
           'Loading…'
         ) : (
-          <Suspense fallback="Opening document…">
+          <AsyncView name="document">
             <Markdown text={data} />
-          </Suspense>
+          </AsyncView>
         )}
       </div>
       <DownloadLink run={run} file={file} />
@@ -47,7 +50,8 @@ export function Preview({ run, file, close }: { run: Snapshot; file: Output; clo
   )
 }
 
-export function TaskDetails({ task, open }: { task: Task; open: (file: Output) => void }) {
+export function TaskDetails({ task, run }: { task: Task; run: Snapshot }) {
+  const [preview, setPreview] = useState<Output>()
   return (
     <div className="stack">
       <p>{task.goal}</p>
@@ -89,7 +93,7 @@ export function TaskDetails({ task, open }: { task: Task; open: (file: Output) =
         <section>
           <h3>Verified outputs</h3>
           {task.outputs.map((file) => (
-            <Button variant="outline" key={file.key} onClick={() => open(file)}>
+            <Button variant="outline" key={file.key} onClick={() => setPreview(file)}>
               <FileText />
               {file.name}
               <ArrowUpRight />
@@ -97,6 +101,7 @@ export function TaskDetails({ task, open }: { task: Task; open: (file: Output) =
           ))}
         </section>
       )}
+      {preview && <Preview file={preview} run={run} close={() => setPreview(undefined)} />}
     </div>
   )
 }

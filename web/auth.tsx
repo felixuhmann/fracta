@@ -1,5 +1,5 @@
 import { Label } from '@/components/ui/label'
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { createAuthClient } from 'better-auth/react'
 import { ChevronsUpDown, CircleUserRound, Eye, EyeOff, LogOut } from 'lucide-react'
@@ -33,18 +33,17 @@ export function AuthPage() {
     handleSubmit,
     reset,
     getValues,
-    setFocus,
     setError,
     formState: { errors, isSubmitting }
   } = useForm<z.infer<typeof credentials>>({
     resolver: zodResolver(creating ? registration : credentials)
   })
 
-  function switchMode() {
+  function switchMode(event: MouseEvent<HTMLButtonElement>) {
     setCreating(!creating)
     setVisible(false)
     reset({ email: getValues('email'), password: '' }, { keepFieldsRef: true })
-    setFocus('email')
+    event.currentTarget.form?.querySelector<HTMLInputElement>('#auth-email')?.focus()
   }
 
   const submit = handleSubmit(async ({ email, password }) => {

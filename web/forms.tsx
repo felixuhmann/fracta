@@ -36,12 +36,23 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors }
   } = useForm<Limits>({ defaultValues: limits, resolver: zodResolver(ranges) })
+  function submit(event: FormEvent<HTMLFormElement>) {
+    const spending = event.currentTarget.elements.namedItem('spending') as HTMLInputElement
+    if (spending.validity.badInput) {
+      event.preventDefault()
+      setError('spending', { type: 'badInput' }, { shouldFocus: true })
+      return
+    }
+    return handleSubmit(save)(event)
+  }
   return (
-    <form noValidate onSubmit={handleSubmit(save)}>
+    <form noValidate onSubmit={submit}>
       {names.map((key) => {
         const [label, min, max, hint] = fields[key]
+        const spending = key === 'spending'
         return (
           <Label key={key} className="setting">
             <span>
@@ -50,20 +61,25 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
             </span>
             <Input
               id={key === 'starts' ? 'limit' : key}
-              {...register(key, {
-                setValueAs: (v) => (v === '' ? (key === 'spending' ? null : NaN) : Number(v))
-              })}
+              {...register(
+                key,
+                spending
+                  ? { setValueAs: (v) => (v == null || v === '' ? null : Number(v)) }
+                  : { valueAsNumber: true }
+              )}
               aria-invalid={!!errors[key]}
               type="number"
-              step={key === 'spending' ? 'any' : 1}
+              step={spending ? 'any' : 1}
               min={min}
               max={max ?? undefined}
-              required={key !== 'spending'}
-              placeholder="No cap"
+              required={!spending}
+              placeholder={spending ? 'No cap' : undefined}
             />
             {errors[key] && (
               <small role="alert" className="col-span-2">
-                {errors[key]?.message}
+                {spending
+                  ? 'Enter an amount greater than zero or leave it blank for no cap.'
+                  : `Enter a whole number from ${min} to ${max}.`}
               </small>
             )}
           </Label>
@@ -77,7 +93,7 @@ export function Guardrails({ limits, save }: { limits: Limits; save: (value: Lim
 }
 
 export function Connection({ api, done }: { api: Controller; done: () => void }) {
-  const { mode, busy, error } = api
+  const { mode, busy, connectionError: error } = api
   async function connect(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const key = e.currentTarget.elements.namedItem('key') as HTMLInputElement

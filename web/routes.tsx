@@ -31,15 +31,24 @@ export function WorkspaceRouter({ children }: { children: ReactElement }) {
 
 export function useWorkspace() {
   const { runId } = useParams()
+  const { state } = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const viewName = params.get('view')
   const view: View = viewName === 'database' ? 'Database' : viewName === 'timeline' ? 'Timeline' : 'Graph'
   function select(key: string, value: string | null) {
+    if (params.get(key) === value) return
+    if (key === 'task' && !value && state?.openedTask) {
+      void navigate(-1)
+      return
+    }
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
     else next.delete(key)
-    setParams(next, { replace: !value && key === 'task' })
+    setParams(next, {
+      replace: key === 'task' && !value,
+      state: key === 'task' && value ? { openedTask: true } : null
+    })
   }
   return {
     runId,

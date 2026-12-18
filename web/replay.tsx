@@ -42,9 +42,11 @@ export function useReplay(current: Snapshot | null) {
     setIndex(position)
   }
   const controls = !active ? (
-    <Button variant="outline" onClick={() => seek(0)}>
+    <Button variant="outline" aria-label="Replay run" onClick={() => seek(0)}>
       <RotateCcw />
-      Replay run
+      <span>
+        Replay<span className="replay-label"> run</span>
+      </span>
     </Button>
   ) : (
     <section className="playback" aria-label="Replay controls">
