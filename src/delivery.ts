@@ -6,10 +6,12 @@ type Sample = { seconds: number; altitude_m: number; temp_c: number }
 type Flight = { samples: Sample[]; peak_m: number; first_alert_s: number | null }
 
 export const view = '<main>{{flight}}</main>'
-export const fixture = JSON.stringify(flight([
-  { seconds: 0, altitude_m: 0, temp_c: 80 },
-  { seconds: 2, altitude_m: 24, temp_c: 81 }
-]))
+export const fixture = JSON.stringify(
+  flight([
+    { seconds: 0, altitude_m: 0, temp_c: 80 },
+    { seconds: 2, altitude_m: 24, temp_c: 81 }
+  ])
+)
 
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
 
@@ -19,10 +21,10 @@ export function parseCsv(csv: string): Sample[] {
     throw Error('Expected seconds,altitude_m,temp_c and at least one flight.csv row')
   let previous = -Infinity
   return rows.map((row, index) => {
-    const fields = row.split(',').map(s => s.trim())
-    if (fields.length !== 3 || fields.some(s => !decimal.test(s) || !Number.isFinite(Number(s))))
+    const fields = row.split(',').map((s) => s.trim())
+    if (fields.length !== 3 || fields.some((s) => !decimal.test(s) || !Number.isFinite(Number(s))))
       throw Error(`Expected three finite numbers on flight.csv line ${index + 2}`)
-    const [seconds, altitude_m, temp_c] = fields.map(s => Number(s) || 0)
+    const [seconds, altitude_m, temp_c] = fields.map((s) => Number(s) || 0)
     if (seconds <= previous) throw Error(`Seconds must increase on flight.csv line ${index + 2}`)
     previous = seconds
     return { seconds, altitude_m, temp_c }
@@ -34,22 +36,28 @@ export function flight(samples: Sample[]): Flight {
   return {
     samples,
     peak_m: samples.reduce((peak, row) => Math.max(peak, row.altitude_m), -Infinity),
-    first_alert_s: samples.find(row => row.temp_c > 80)?.seconds ?? null
+    first_alert_s: samples.find((row) => row.temp_c > 80)?.seconds ?? null
   }
 }
 
 function readJson(text: string, name: string) {
-  try { return JSON.parse(text, (_, value) => value === 0 ? 0 : value) }
-  catch { throw Error(`Invalid JSON in ${name}`) }
+  try {
+    return JSON.parse(text, (_, value) => (value === 0 ? 0 : value))
+  } catch {
+    throw Error(`Invalid JSON in ${name}`)
+  }
 }
 
 function checkFlight(actual: Flight, expected: Flight) {
   for (const key of ['peak_m', 'first_alert_s'] as const) {
     const value = actual?.[key]
     if (value !== expected[key])
-      throw Error(`Expected ${key} ${expected[key]}, got ${value === null || Number.isFinite(value) ? value : 'invalid value'}`)
+      throw Error(
+        `Expected ${key} ${expected[key]}, got ${value === null || Number.isFinite(value) ? value : 'invalid value'}`
+      )
   }
-  if (!isDeepStrictEqual(actual, expected)) throw Error('Expected flight.json with the original samples, peak_m and first_alert_s')
+  if (!isDeepStrictEqual(actual, expected))
+    throw Error('Expected flight.json with the original samples, peak_m and first_alert_s')
 }
 
 function checkView(template: string) {
@@ -92,7 +100,7 @@ const checkedFile: Record<Contract['checks'][number], keyof Files> = {
 
 export function verify(task: Contract, outputs: Files, sources: Files): void {
   for (const check of task.checks) {
-    if (!task.outputs.some(o => o.artifact === checkedFile[check]))
+    if (!task.outputs.some((o) => o.artifact === checkedFile[check]))
       throw Error(`Missing output for ${check}`)
   }
   for (const { artifact, timeUnit } of task.outputs) {
@@ -103,7 +111,8 @@ export function verify(task: Contract, outputs: Files, sources: Files): void {
       if (!Array.isArray(numbers) || !numbers.length || !numbers.every(Number.isFinite))
         throw Error('Expected a nonempty array of finite numbers in numbers.json')
       const maximum = numbers.reduce((a, b) => Math.max(a, b))
-      if (!isDeepStrictEqual(readJson(text, artifact), { maximum })) throw Error(`Expected maximum ${maximum}`)
+      if (!isDeepStrictEqual(readJson(text, artifact), { maximum }))
+        throw Error(`Expected maximum ${maximum}`)
       continue
     }
     if (timeUnit !== 's') throw Error(`Expected seconds for ${artifact}`)
@@ -121,7 +130,8 @@ export function verify(task: Contract, outputs: Files, sources: Files): void {
         checkFlight(readJson(text, artifact), flight(samples))
         break
       case 'index.html':
-        if (text !== render(flight(samples))) throw Error('Dashboard differs from the verified flight.csv chart or data')
+        if (text !== render(flight(samples)))
+          throw Error('Dashboard differs from the verified flight.csv chart or data')
         break
       default:
         throw Error(`Unsupported output ${artifact}`)
@@ -154,7 +164,7 @@ export const styleHash = createHash('sha256').update(style).digest('base64')
 function scale(from: number, to: number) {
   if (from === to) return () => 50
   const divisor = Number.isFinite(to - from) ? 1 : 2
-  return (value: number) => (value / divisor - from / divisor) / (to / divisor - from / divisor) * 100
+  return (value: number) => ((value / divisor - from / divisor) / (to / divisor - from / divisor)) * 100
 }
 
 function label(value: number) {
@@ -169,40 +179,51 @@ function chart(samples: Sample[], peak: Sample, alert?: Sample) {
   const high = Math.max(peak.altitude_m, 0)
   const x = scale(start, end)
   const y = scale(high, low)
-  const points = samples.map(row => `${x(row.seconds).toFixed(4)},${y(row.altitude_m).toFixed(4)}`).join(' ')
-  const grid = [0, 25, 50, 75, 100].map(p => `
+  const points = samples
+    .map((row) => `${x(row.seconds).toFixed(4)},${y(row.altitude_m).toFixed(4)}`)
+    .join(' ')
+  const grid = [0, 25, 50, 75, 100]
+    .map(
+      (p) => `
     <line y1="${p}%" y2="${p}%" x2="100%" stroke="#293b4f"/>
-    <text x="-12" y="${p}%" dy="4" text-anchor="end">${high === low && p !== 50 ? '' : label(high * (1-p/100) + low * (p/100))}</text>`).join('')
-  const times = (start === end ? [start] : [start, start/2 + end/2, end]).map(s =>
-    `<text x="${x(s)}%" y="100%" dy="24" text-anchor="middle">${label(s)}</text>`).join('')
+    <text x="-12" y="${p}%" dy="4" text-anchor="end">${high === low && p !== 50 ? '' : label(high * (1 - p / 100) + low * (p / 100))}</text>`
+    )
+    .join('')
+  const times = (start === end ? [start] : [start, start / 2 + end / 2, end])
+    .map((s) => `<text x="${x(s)}%" y="100%" dy="24" text-anchor="middle">${label(s)}</text>`)
+    .join('')
   return `<figure>
   <figcaption><b>Altitude (m)</b><span>Time (s)</span></figcaption>
-  <svg role="img" aria-label="Altitude over time in seconds. Peak ${peak.altitude_m} m at ${peak.seconds} s. ${alert ? 'First heat alert at '+alert.seconds+' s.' : 'No heat alert.'}">
+  <svg role="img" aria-label="Altitude over time in seconds. Peak ${peak.altitude_m} m at ${peak.seconds} s. ${alert ? 'First heat alert at ' + alert.seconds + ' s.' : 'No heat alert.'}">
     ${grid}${times}
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
       <polyline points="${points}" fill="none" stroke="#63e2cd" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
     </svg>
     <circle cx="${x(peak.seconds)}%" cy="${y(peak.altitude_m)}%" r="5" fill="#63e2cd"><title>Peak at ${peak.seconds} s</title></circle>
-    ${alert ? `<g stroke="#ffac78">
+    ${
+      alert
+        ? `<g stroke="#ffac78">
       <title>First above 80 °C at ${alert.seconds} s</title>
       <line x1="${x(alert.seconds)}%" x2="${x(alert.seconds)}%" y2="100%" stroke-dasharray="4 5"/>
       <circle cx="${x(alert.seconds)}%" cy="${y(alert.altitude_m)}%" r="9" fill="none" stroke-width="3"/>
-    </g>` : ''}
+    </g>`
+        : ''
+    }
   </svg>
 </figure>`
 }
 
 function render(data: Flight) {
   const { samples, peak_m, first_alert_s } = data
-  const peak = samples.find(row => row.altitude_m === peak_m)!
-  const alert = samples.find(row => row.seconds === first_alert_s)
+  const peak = samples.find((row) => row.altitude_m === peak_m)!
+  const alert = samples.find((row) => row.seconds === first_alert_s)
   const body = `
 <header><b>Fracta / Flight log</b><span>${samples.length} ${samples.length === 1 ? 'sample' : 'samples'}</span></header>
 <h1>Mission dashboard</h1>
 <dl>
   <div><dt>Peak altitude</dt><dd>${peak_m} m</dd><small>At ${peak.seconds} s</small></div>
-  <div><dt>First above 80 °C</dt><dd${alert ? ' class="hot"' : ''}>${alert ? alert.seconds+' s' : 'No alert'}</dd>
-    <small>${alert ? alert.temp_c+' °C at '+alert.altitude_m+' m' : 'At or below 80 °C'}</small></div>
+  <div><dt>First above 80 °C</dt><dd${alert ? ' class="hot"' : ''}>${alert ? alert.seconds + ' s' : 'No alert'}</dd>
+    <small>${alert ? alert.temp_c + ' °C at ' + alert.altitude_m + ' m' : 'At or below 80 °C'}</small></div>
 </dl>
 ${chart(samples, peak, alert)}
 <footer><b>● Peak altitude</b>${alert ? '<span class="hot">◯ First heat alert</span>' : ''}</footer>

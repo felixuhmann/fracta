@@ -2,24 +2,40 @@ import type { ChannelHandlerArgs, ChannelSession } from '@grok/agent-sdk'
 import { z } from 'zod'
 import { dependencies } from './mission.ts'
 import {
-  bytesLimit, filenames, responses,
-  type Driver, type Files, type Job, type Outcome, type Publication, type Session, type TurnEvent
+  bytesLimit,
+  filenames,
+  responses,
+  type Driver,
+  type Files,
+  type Job,
+  type Outcome,
+  type Publication,
+  type Session,
+  type TurnEvent
 } from './contracts.ts'
 
 const filename = z.enum(filenames)
 const eventEnvelope = z.object({
-  sessionId: z.string(), index: z.int().nonnegative(), turnId: z.string().optional(),
-  type: z.string(), data: z.unknown()
+  sessionId: z.string(),
+  index: z.int().nonnegative(),
+  turnId: z.string().optional(),
+  type: z.string(),
+  data: z.unknown()
 })
 const completion = z.object({
   result: z.string().optional(),
   usage: z.object({ inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional()
 })
 const listing = z.object({
-  sessions: z.array(z.object({
-    sessionId: z.string(), channelId: z.string(), title: z.string().optional(),
-    turnCount: z.int(), running: z.boolean()
-  }))
+  sessions: z.array(
+    z.object({
+      sessionId: z.string(),
+      channelId: z.string(),
+      title: z.string().optional(),
+      turnCount: z.int(),
+      running: z.boolean()
+    })
+  )
 })
 
 export function message({ files, role, ...job }: Job) {
@@ -33,16 +49,20 @@ function workspace(job: Job) {
   for (const input of dependencies(job.task)) {
     const name = filename.parse(input.artifact)
     const content = job.files[name]
-    if (content === undefined) throw Error('Missing worker input '+name)
+    if (content === undefined) throw Error('Missing worker input ' + name)
     if (Buffer.byteLength(content) > bytesLimit) throw Error('Oversized worker input')
     files[name] = content
   }
   return files
 }
 
-type Terminal = z.infer<typeof completion> & { usedTool: boolean, status: Outcome['status'] }
+type Terminal = z.infer<typeof completion> & { usedTool: boolean; status: Outcome['status'] }
 
-async function follow(session: ChannelSession, startIndex: number, emit: (e: TurnEvent) => Promise<void>): Promise<Terminal> {
+async function follow(
+  session: ChannelSession,
+  startIndex: number,
+  emit: (e: TurnEvent) => Promise<void>
+): Promise<Terminal> {
   const reader = (await session.getEventStream({ startIndex })).getReader()
   const decoder = new TextDecoder()
   let pending = ''
@@ -80,12 +100,18 @@ async function follow(session: ChannelSession, startIndex: number, emit: (e: Tur
 }
 
 export class GrokDriver implements Driver {
-  constructor(private args: Pick<ChannelHandlerArgs,'send'|'getSession'|'callTool'|'artifacts'>, private baseUrl: string, private token: string) {}
+  constructor(
+    private args: Pick<ChannelHandlerArgs, 'send' | 'getSession' | 'callTool' | 'artifacts'>,
+    private baseUrl: string,
+    private token: string
+  ) {}
 
   private async request(path: string, method = 'GET'): Promise<unknown> {
     const response = await fetch(this.baseUrl + '/v1/' + path, {
-      method, headers: { Authorization: 'Bearer ' + this.token },
-      redirect: 'error', signal: AbortSignal.timeout(10_000)
+      method,
+      headers: { Authorization: 'Bearer ' + this.token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000)
     })
     if (!response.ok) throw Error('Grok request failed with status ' + response.status)
     return response.json()
@@ -99,7 +125,7 @@ export class GrokDriver implements Driver {
 
   async recover(job: Job, sessionId?: string): Promise<Session | null> {
     const { sessions } = listing.parse(await this.request('sessions'))
-    const matches = sessions.filter(s => s.channelId === 'fracta' && s.title === job.title)
+    const matches = sessions.filter((s) => s.channelId === 'fracta' && s.title === job.title)
     if (matches.length === 0) return null
     const [entry] = matches
     if (matches.length !== 1 || entry.turnCount !== 1 || (sessionId && entry.sessionId !== sessionId))
@@ -108,22 +134,36 @@ export class GrokDriver implements Driver {
     if (!handle || handle.info.title !== job.title) return null
 
     // An idle session restored after a crash can have no terminal event. Its live stream never closes.
-    const snapshot = z.object({ events: z.array(eventEnvelope) }).parse(
-      await this.request('session/' + encodeURIComponent(handle.id) + '/events?format=json')
+    const snapshot = z
+      .object({ events: z.array(eventEnvelope) })
+      .parse(await this.request('session/' + encodeURIComponent(handle.id) + '/events?format=json'))
+    const prompt = snapshot.events.find((e) => e.type === 'message.received')
+    if (
+      prompt?.sessionId !== handle.id ||
+      !z.object({ text: z.literal(message(job)) }).safeParse(prompt.data).success
     )
-    const prompt = snapshot.events.find(e => e.type === 'message.received')
-    if (prompt?.sessionId !== handle.id || !z.object({ text: z.literal(message(job)) }).safeParse(prompt.data).success)
       throw Error('Grok attempt does not match the recorded request')
-    if (!entry.running && !snapshot.events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'))
+    if (
+      !entry.running &&
+      !snapshot.events.some((e) => e.type === 'turn.completed' || e.type === 'turn.failed')
+    )
       throw Error('Grok session was interrupted without a terminal event')
-    return this.bind(job, handle, snapshot.events.some(e => e.type === 'actions.requested'))
+    return this.bind(
+      job,
+      handle,
+      snapshot.events.some((e) => e.type === 'actions.requested')
+    )
   }
 
   private async cost(id: string) {
     try {
-      const price = z.object({
-        sessionId: z.literal(id), source: z.enum(['usage', 'catalog']), costUsd: z.number().nonnegative()
-      }).parse(await this.request('session/' + encodeURIComponent(id) + '/cost'))
+      const price = z
+        .object({
+          sessionId: z.literal(id),
+          source: z.enum(['usage', 'catalog']),
+          costUsd: z.number().nonnegative()
+        })
+        .parse(await this.request('session/' + encodeURIComponent(id) + '/cost'))
       return price.costUsd
     } catch {
       return null
@@ -144,10 +184,18 @@ export class GrokDriver implements Driver {
         const terminal = await follow(handle, startIndex, emit)
         const done = await handle.waitForCompletion()
         const tokens = done.usage ?? terminal.usage
-        const usage = { tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0, cost: await this.cost(id) }
+        const usage = {
+          tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0,
+          cost: await this.cost(id)
+        }
         const empty = { text: '', files: {}, usage }
-        if (stopped || terminal.status === 'cancelled' || done.status === 'cancelled') return { ...empty, status: 'cancelled' }
-        if (terminal.status === 'failed' || done.status === 'error' || (job.role !== 'worker' && (previousTool || terminal.usedTool)))
+        if (stopped || terminal.status === 'cancelled' || done.status === 'cancelled')
+          return { ...empty, status: 'cancelled' }
+        if (
+          terminal.status === 'failed' ||
+          done.status === 'error' ||
+          (job.role !== 'worker' && (previousTool || terminal.usedTool))
+        )
           return { ...empty, status: 'failed' }
         const text = done.result ?? terminal.result ?? ''
         try {
@@ -168,17 +216,23 @@ export class GrokDriver implements Driver {
       return z.object({ status: z.literal('success'), value: z.unknown() }).parse(outcome.result).value
     }
     // The pinned SDK lists regular files only. Read alone follows links within the workspace.
-    const { directoryTreeRoot } = z.object({
-      directoryTreeRoot: z.object({ childrenFiles: z.array(z.object({ name: z.string() })) })
-    }).parse(await call('LS', '.'))
+    const { directoryTreeRoot } = z
+      .object({
+        directoryTreeRoot: z.object({ childrenFiles: z.array(z.object({ name: z.string() })) })
+      })
+      .parse(await call('LS', '.'))
     const files: Files = {}
     let remaining = Math.min(job.maxBytes, bytesLimit)
     for (const output of job.task.outputs) {
       const name = filename.parse(output.artifact)
-      if (!directoryTreeRoot.childrenFiles.some(file => file.name === name)) throw Error('Missing output file')
-      const { content, fileSize } = z.object({
-        content: z.string(), fileSize: z.int().nonnegative().optional()
-      }).parse(await call('Read', name))
+      if (!directoryTreeRoot.childrenFiles.some((file) => file.name === name))
+        throw Error('Missing output file')
+      const { content, fileSize } = z
+        .object({
+          content: z.string(),
+          fileSize: z.int().nonnegative().optional()
+        })
+        .parse(await call('Read', name))
       const size = Buffer.byteLength(content)
       remaining -= size
       if (remaining < 0 || (fileSize !== undefined && fileSize !== size)) throw Error('Invalid output size')
@@ -189,7 +243,12 @@ export class GrokDriver implements Driver {
 
   async publish({ key, name, content, mime, runId, nodeId, revision, digest, sessionId }: Publication) {
     await this.args.artifacts.tag({
-      kind: 'output', key, title: name, contents: content, contentType: mime, sessionId,
+      kind: 'output',
+      key,
+      title: name,
+      contents: content,
+      contentType: mime,
+      sessionId,
       data: { runId, nodeId, revision, name, digest }
     })
   }

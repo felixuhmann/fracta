@@ -19,7 +19,10 @@ const html = assemble(view, JSON.stringify(expected))
 
 function task(artifact: keyof Files, ...checks: Contract['checks']): Contract {
   return {
-    id: 'check', goal: 'Verify delivery', inputs: [], checks,
+    id: 'check',
+    goal: 'Verify delivery',
+    inputs: [],
+    checks,
     outputs: [{ artifact, schema: 'test', timeUnit: artifact === 'result.json' ? 'none' : 's' }]
   }
 }
@@ -32,8 +35,18 @@ const maximum = task('result.json', 'maximum')
 
 test('CSV preserves readings and requires finite values and strictly increasing seconds', () => {
   assert.deepEqual(parseCsv(csv.replaceAll('\n', '\r\n')), expected.samples)
-  for (const rows of ['', '0,2,', '0,2,3,4', '1,0x10,0', '1,0,1e400', '1,,2', '1,3,4\n\n2,3,4',
-    '1,2,3\n1,2,4', '1,2,3\n0,2,4']) assert.throws(() => parseCsv(header + rows))
+  for (const rows of [
+    '',
+    '0,2,',
+    '0,2,3,4',
+    '1,0x10,0',
+    '1,0,1e400',
+    '1,,2',
+    '1,3,4\n\n2,3,4',
+    '1,2,3\n1,2,4',
+    '1,2,3\n0,2,4'
+  ])
+    assert.throws(() => parseCsv(header + rows))
   assert.throws(() => parseCsv(csv.replace('seconds', 'milliseconds')))
   assert.deepEqual(flight(parseCsv(csv)), expected)
   assert.equal(flight(parseCsv(header + '0,-3,81')).first_alert_s, 0)
@@ -42,10 +55,16 @@ test('CSV preserves readings and requires finite values and strictly increasing 
 test('worker results must preserve all source rows and strictly exceed the alert threshold', () => {
   verify(parse, { 'samples.json': JSON.stringify(expected.samples) }, sources)
   verify(analyze, { 'flight.json': JSON.stringify(expected) }, sources)
-  const changed = expected.samples.map(row => ({ ...row, seconds: row.seconds * 1000 }))
+  const changed = expected.samples.map((row) => ({ ...row, seconds: row.seconds * 1000 }))
   assert.throws(() => verify(parse, { 'samples.json': JSON.stringify(changed) }, sources))
-  for (const update of [{ peak_m: 90 }, { first_alert_s: 0 }, { first_alert_s: 6 },
-    { first_alert_s: null }, { samples: changed }, { samples: expected.samples.slice(1) }]) {
+  for (const update of [
+    { peak_m: 90 },
+    { first_alert_s: 0 },
+    { first_alert_s: 6 },
+    { first_alert_s: null },
+    { samples: changed },
+    { samples: expected.samples.slice(1) }
+  ]) {
     const text = JSON.stringify({ ...expected, ...update })
     assert.throws(() => verify(analyze, { 'flight.json': text }, sources))
   }
@@ -54,14 +73,28 @@ test('worker results must preserve all source rows and strictly exceed the alert
 test('the chart plots each sample by elapsed time and marks the first hot point', () => {
   verify(dashboard, { 'index.html': html }, sources)
   assert.equal(html, assemble(view, JSON.stringify(expected, null, 2)))
-  assert.deepEqual(JSON.parse(html.match(/<script type="application\/json" id="flight">([^<]+)<\/script>/)![1]), expected)
+  assert.deepEqual(
+    JSON.parse(html.match(/<script type="application\/json" id="flight">([^<]+)<\/script>/)![1]),
+    expected
+  )
   assert.match(html, />100 m</)
   assert.match(html, />1\.5 s</)
   assert.match(html, /<circle cx="25%" cy="60%"/)
   const points = html.match(/<polyline points="([^"]+)"/)![1]
-  assert.deepEqual(points.split(' ').map(pair => pair.split(',').map(Number)), [[0, 100], [25, 60], [100, 0]])
-  for (const altered of [html.replace(points, '0,0 100,100'), html.replace('>100 m<', '>99 m<'),
-    html.replace('"peak_m":100', '"peak_m":0'), html + '<script>alert(1)</script>']) {
+  assert.deepEqual(
+    points.split(' ').map((pair) => pair.split(',').map(Number)),
+    [
+      [0, 100],
+      [25, 60],
+      [100, 0]
+    ]
+  )
+  for (const altered of [
+    html.replace(points, '0,0 100,100'),
+    html.replace('>100 m<', '>99 m<'),
+    html.replace('"peak_m":100', '"peak_m":0'),
+    html + '<script>alert(1)</script>'
+  ]) {
     assert.throws(() => verify(dashboard, { 'index.html': altered }, sources))
   }
 })
@@ -101,8 +134,11 @@ test('only the trusted template and numeric telemetry can enter the standalone f
     assert.throws(() => verify(display, { 'view.html': template }, {}))
     assert.throws(() => assemble(template, fixture))
   }
-  for (const data of [{ ...expected, extra: attack }, { ...expected, peak_m: attack },
-    { ...expected, samples: [{ ...expected.samples[0], temp_c: attack }] }]) {
+  for (const data of [
+    { ...expected, extra: attack },
+    { ...expected, peak_m: attack },
+    { ...expected, samples: [{ ...expected.samples[0], temp_c: attack }] }
+  ]) {
     assert.throws(() => assemble(view, JSON.stringify(data)))
   }
 })

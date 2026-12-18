@@ -1,3 +1,3 @@
-import {defineEvalConfig} from '@grok/agent-sdk/evals'
+import { defineEvalConfig } from '@grok/agent-sdk/evals'
 
-export default defineEvalConfig({maxConcurrency:2,timeoutMs:90000})
+export default defineEvalConfig({ maxConcurrency: 2, timeoutMs: 90000 })
