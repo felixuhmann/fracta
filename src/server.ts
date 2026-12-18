@@ -10,6 +10,7 @@ import { styleHash } from './delivery.ts'
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { serve, loadProject, resolveApiKeySync } from '@grok/agent-sdk'
+import { loadEnv } from './mazed.ts'
 
 const staticFiles = new Map([
   ['/', 'text/html'],
@@ -29,6 +30,7 @@ export async function host(
   port = 3000,
   stateRoot = join(homedir(), '.fracta', live ? 'live' : 'demo')
 ) {
+  await loadEnv()
   await mkdir(stateRoot, { recursive: true, mode: 0o700 })
   const project = await loadProject('./agent', { strict: true })
   const info = project.info

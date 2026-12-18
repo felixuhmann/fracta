@@ -29,7 +29,15 @@ function memory() {
     }
   }
 }
-function setup(respond: (job: Job) => Outcome = simulate, delay = 1) {
+function setup(
+  respond: (job: Job) => Outcome = simulate,
+  delay = 1,
+  voice?: {
+    configured: boolean
+    sync(run: Run): Promise<void>
+    discuss(run: Run, onCall: (callId: string) => void): Promise<string | null>
+  }
+) {
   const jobs: Job[] = []
   const published: Publication[] = []
   const store = memory()
@@ -45,7 +53,10 @@ function setup(respond: (job: Job) => Outcome = simulate, delay = 1) {
         published.push(f)
       }
     },
-    store
+    store,
+    undefined,
+    undefined,
+    voice
   )
   return { c, jobs, published, store }
 }
@@ -475,4 +486,49 @@ test('an interrupted xAI turn counts once and waits for explicit resume after a 
   assert.match(paused.reason!, /may have been billed/)
   await restored.resume(owner, id, { revision: paused.revision, resolution: 'Retry' })
   assert.equal((await until(restored, id, 'completed')).starts, 4)
+})
+test('a stalled run calls and waits for the spoken decision before continuing', async () => {
+  let resolve: (value: string | null) => void = () => {}
+  let started = false
+  const voice = {
+    configured: true,
+    async sync() {},
+    discuss() {
+      started = true
+      return new Promise<string | null>((done) => {
+        resolve = done
+      })
+    }
+  }
+  const { c, jobs } = setup(
+    (job) => {
+      if (!job.clarifications) return { status: 'completed', text: 'no', files: {} }
+      if (job.role === 'worker') return completed({ report: 'Done' }, { 'answer.md': 'A short note.' })
+      return simulate(job)
+    },
+    1,
+    voice
+  )
+  const { id } = await c.create(owner, { goal: 'Write a note' })
+  const paused = await until(c, id, 'paused')
+  for (let i = 0; i < 50 && !started; i++) await sleep(5)
+  assert.equal(started, true)
+  assert.match(paused.reason!, /Suggested next step/)
+  assert.equal(
+    jobs.some((job) => job.role === 'worker'),
+    false
+  )
+  await c.resume(owner, id, { revision: paused.revision, resolution: 'Mention the date' })
+  await sleep(20)
+  assert.equal(c.get(owner, id).status, 'paused')
+  assert.equal(
+    jobs.some((job) => job.role === 'worker'),
+    false
+  )
+  resolve('Keep it to one paragraph')
+  await until(c, id, 'completed')
+  const decided = jobs.filter((job) => job.clarifications?.some((line) => line.includes('one paragraph')))
+  assert.ok(decided.length)
+  assert.match(decided[0].clarifications!.join('\n'), /Mention the date/)
+  assert.match(decided[0].clarifications!.join('\n'), /Suggestion that was offered/)
 })

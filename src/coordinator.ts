@@ -18,6 +18,7 @@ import {
   type Run
 } from './state.ts'
 import { approve, checkProposal, correct, pause, ready, reopen, revoke, schedule } from './planning.ts'
+import { suggest, type Voice } from './mazed.ts'
 
 function admission(run: Run) {
   return { owner: run.owner, model: run.model, running: run.limits.running }
@@ -49,8 +50,10 @@ export class Coordinator {
     private store: Storage,
     private timeout?: number,
     private track: (p: Promise<void>) => void = (p) =>
-      void p.catch(() => console.error('Background task failed'))
+      void p.catch(() => console.error('Background task failed')),
+    private voice?: Voice
   ) {}
+  private dialing = new Set<string>()
 
   private attempts() {
     return [...this.runs.values()].flatMap((run) => run.attempts.filter((a) => a.phase !== 'finished'))
@@ -173,12 +176,28 @@ export class Coordinator {
           )
         )
           throw new RequestError('No shared approved split')
+        if (run.consultation?.pending) {
+          this.hold(run, input.resolution, input.affected, updated)
+          return
+        }
+        this.clearCall(run)
         run.limits = updated
         run.status = 'running'
         run.reason = undefined
         reopen(run, input.affected, input.resolution, this.next)
         return
       }
+      if (run.consultation?.pending) {
+        this.hold(run, input.resolution, undefined, updated)
+        const blockedNow = nodes.filter((n) => n.status === 'blocked')
+        if (blockedNow.length) {
+          const files = inputFiles(run.nodes.root.task, input)
+          if (blockedNow.some((n) => binding(run, n).missing.some((name) => files[name as keyof Files])))
+            Object.assign(run.sources, files)
+        }
+        return
+      }
+      this.clearCall(run)
       const blocked = nodes.filter((n) => n.status === 'blocked')
       if (blocked.length) {
         const files = inputFiles(run.nodes.root.task, input)
@@ -209,11 +228,143 @@ export class Coordinator {
     return this.get(owner, id)
   }
 
+  private hold(
+    run: Run,
+    resolution: string | undefined,
+    affected: string[] | undefined,
+    updated: Run['limits']
+  ) {
+    const call = run.consultation!
+    if (resolution) call.note = [call.note, resolution].filter(Boolean).join('\n')
+    if (affected) call.affected = affected
+    run.limits = updated
+    log(run, 'Saved your note. The solution waits for what you say on the call.')
+  }
+  private clearCall(run: Run) {
+    run.consultation = undefined
+    this.dialing.delete(run.id)
+  }
+  private escalate() {
+    const calls: Run[] = []
+    if (!this.voice?.configured) return calls
+    for (const run of this.runs.values()) {
+      if (run.status !== 'paused' && run.status !== 'blocked') continue
+      const problem =
+        run.consultation?.problem && run.reason?.includes(run.consultation.problem)
+          ? run.consultation.problem
+          : run.reason || Object.values(run.nodes).find((n) => n.question)?.question || 'The run is waiting.'
+      if (run.consultation?.pending) {
+        if (!this.dialing.has(run.id)) {
+          this.dialing.add(run.id)
+          calls.push(run)
+        }
+        continue
+      }
+      if (run.consultation?.problem === problem) continue
+      const suggestion = suggest(problem)
+      run.consultation = { problem, suggestion, pending: true }
+      const waiting = Object.values(run.nodes).find((n) => n.status === 'blocked' && n.question)
+      if (waiting?.question && !waiting.question.includes('Suggested next step:'))
+        waiting.question += ' Suggested next step: ' + suggestion
+      run.reason = problem + ' Suggested next step: ' + suggestion
+      log(run, 'Calling you. ' + run.reason)
+      this.dialing.add(run.id)
+      calls.push(run)
+    }
+    return calls
+  }
+  private async dial(run: Run) {
+    try {
+      const spoken = await this.voice!.discuss(run, (callId) => {
+        void this.write(() => {
+          const current = this.runs.get(run.id)
+          if (current?.consultation) current.consultation.callId = callId
+        })
+      })
+      await this.write(() => this.finishCall(run.id, spoken))
+    } catch (error) {
+      await this.write(() => {
+        const current = this.runs.get(run.id)
+        if (!current?.consultation?.pending) return
+        current.consultation.pending = false
+        this.dialing.delete(current.id)
+        log(
+          current,
+          'Could not place the call. ' +
+            (error instanceof Error ? error.message : 'Unknown') +
+            ' Answer in Resolution to continue.'
+        )
+      })
+    }
+  }
+  private finishCall(id: string, spoken: string | null) {
+    const run = this.runs.get(id)
+    if (!run?.consultation?.pending) return
+    if (!spoken) {
+      run.consultation.pending = false
+      this.dialing.delete(run.id)
+      log(run, 'The call ended without a decision. Answer in Resolution before work continues.')
+      return
+    }
+    const resolution = [
+      'Decision from the call: ' + spoken,
+      run.consultation.note ? 'Also noted: ' + run.consultation.note : '',
+      'Suggestion that was offered: ' + run.consultation.suggestion
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 16000)
+    this.release(run, resolution, run.consultation.affected)
+  }
+  private release(run: Run, resolution: string, affected?: string[]) {
+    const nodes = Object.values(run.nodes)
+    if (affected?.length) {
+      this.clearCall(run)
+      run.status = 'running'
+      run.reason = undefined
+      reopen(run, affected, resolution, this.next)
+      log(run, 'Applying the decision from the call')
+      return
+    }
+    const blocked = nodes.filter((n) => n.status === 'blocked')
+    if (blocked.length && blocked.every((n) => binding(run, n).missing.length)) {
+      run.consultation!.pending = false
+      this.dialing.delete(run.id)
+      ;(run.clarifications ??= []).push(resolution)
+      log(run, 'Recorded the call. The missing source is still required.')
+      return
+    }
+    this.clearCall(run)
+    if (run.nodes.root.task.checks.includes('document')) (run.clarifications ??= []).push(resolution)
+    for (const n of blocked)
+      if (!binding(run, n).missing.length) {
+        n.revision++
+        schedule(n, 'grader', this.next())
+      }
+    run.status = 'running'
+    run.reason = undefined
+    for (const n of nodes.filter((n) => n.status === 'paused')) {
+      n.retries = 0
+      if (n.role !== 'reviewer') n.revision++
+      if (!run.clarifications) n.feedback = [n.feedback, resolution].filter(Boolean).join(' ')
+      schedule(n, n.role!, this.next())
+    }
+    log(run, 'Applying the decision from the call')
+  }
+  private syncStatus() {
+    if (!this.voice?.configured) return
+    const live = [...this.runs.values()]
+      .filter((run) => run.status === 'running' && !run.consultation)
+      .sort((a, b) => b.revision - a.revision)[0]
+    if (live) void this.voice.sync(live)
+  }
+
   private write(change: () => void | Promise<void>) {
     const task = this.writer.then(async () => {
       const before = new Map([...this.runs.values()].map((r) => [r, r.revision]))
       await change()
       const launches = this.dispatch()
+      const calls = this.escalate()
       for (const run of this.runs.values())
         if (before.get(run) !== run.revision) {
           await this.store.save(run)
@@ -227,6 +378,8 @@ export class Coordinator {
           })
         }
       for (const [run, a] of launches) this.track(this.start(run, a))
+      for (const run of calls) this.track(this.dial(run))
+      this.syncStatus()
     })
     this.writer = task.catch((error) => {
       if (!(error instanceof RequestError)) console.error('Coordinator write failed', error.name)

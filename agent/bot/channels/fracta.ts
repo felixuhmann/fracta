@@ -8,6 +8,7 @@ import {
 } from '@grok/agent-sdk/channels'
 import { z } from 'zod'
 import { Coordinator, RequestError } from '../../../src/coordinator.ts'
+import { Mazed } from '../../../src/mazed.ts'
 import { Connections } from '../../../src/connections.ts'
 import { FixtureDriver } from '../../../src/fixture.ts'
 import { GrokDriver } from '../../../src/grok.ts'
@@ -59,7 +60,8 @@ async function start(req: Request, auth: ChannelHandlerArgs['auth']) {
       }
     },
     undefined,
-    (p) => services.waitUntil(p)
+    (p) => services.waitUntil(p),
+    new Mazed(process.env)
   )
   await coordinator.restore()
   return coordinator

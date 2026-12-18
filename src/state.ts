@@ -65,6 +65,14 @@ export type Run = {
     reason: string
   }[]
   events: { id: number; message: string; time: number }[]
+  consultation?: {
+    problem: string
+    suggestion: string
+    pending: boolean
+    callId?: string
+    note?: string
+    affected?: string[]
+  }
 }
 export function digest(bytes: string) {
   return createHash('sha256').update(bytes).digest('hex')
