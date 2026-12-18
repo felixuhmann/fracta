@@ -4,22 +4,20 @@ import { randomBytes, createHash } from 'node:crypto'
 import { readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { pipeline } from 'node:stream/promises'
+import { Hono, type Handler } from 'hono'
+import { getRequestListener, type HttpBindings } from '@hono/node-server'
 import agent from '../agent/bot/agent.ts'
 import { styleHash } from './delivery.ts'
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { serve, loadProject, resolveApiKeySync } from '@grok/agent-sdk'
 
-const staticFiles = new Map([
-  ['/', 'text/html'],
-  ['/style.css', 'text/css'],
-  ['/app.js', 'text/javascript']
+type Environment = { Bindings: HttpBindings; Variables: { owner: string; nonce: string } }
+const assets = new Map([
+  ['js', 'text/javascript'],
+  ['css', 'text/css'],
+  ['woff2', 'font/woff2']
 ])
-const endpoints = {
-  GET: /^\/runs\/[0-9a-f-]{36}(?:\/events|\/artifacts\/[a-z0-9.-]+)?$/,
-  POST: /^\/runs(?:\/[0-9a-f-]{36}\/(?:cancel|resume))?$/
-}
 function secret() {
   return randomBytes(32).toString('hex')
 }
@@ -76,89 +74,91 @@ export async function host(
     throw Error('Cannot recover Fracta state')
   }
   let origin = ''
-  const ui = createServer(async (req, res) => {
-    const fail = (code: number, error: string) => {
-      res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify({ error }))
-    }
-    try {
-      const path = req.url!.startsWith('/?') ? '/' : req.url!
-      const method = req.method!
-      if ('http://' + req.headers.host !== origin || (req.headers.origin && req.headers.origin !== origin))
-        return fail(403, 'Invalid origin')
-      res.setHeader('cache-control', 'no-store')
-      res.setHeader('x-content-type-options', 'nosniff')
-      res.setHeader(
-        'content-security-policy',
-        `default-src 'none'; style-src 'self' 'sha256-${styleHash}'; script-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`
-      )
-      let owner = req.headers.cookie?.match(/(?:^|; *)fracta=([0-9a-f]{64})(?:;|$)/)?.[1]
-      if (!owner) {
-        owner = secret()
-        res.setHeader(
-          'set-cookie',
-          'fracta=' + owner + '; Path=/; SameSite=Strict; HttpOnly; Max-Age=2592000'
-        )
-      }
-      if (method === 'GET' && staticFiles.has(path)) {
-        const content = await readFile('public' + (path === '/' ? '/index.html' : path))
-        res.writeHead(200, { 'content-type': staticFiles.get(path) + '; charset=utf-8' }).end(content)
-        return
-      }
-      const settings =
-        (path === '/mode' && method === 'GET') ||
-        (path === '/connection' && ['POST', 'DELETE'].includes(method))
-      if (!settings && ((method !== 'GET' && method !== 'POST') || !endpoints[method].test(path)))
-        return fail(404, 'Unknown route')
-      const headers: Record<string, string> = {
-        ...privateHeaders,
-        'x-fracta-owner': createHash('sha256').update(owner).digest('hex')
-      }
-      const cursor = req.headers['last-event-id']
-      if (typeof cursor === 'string') headers['last-event-id'] = cursor
-      let body: string | undefined
-      if (method === 'POST') {
-        if (req.headers['content-type']?.split(';')[0] !== 'application/json')
-          return fail(415, 'Expected JSON')
-        const chunks: Buffer[] = []
-        let size = 0
-        for await (const chunk of req) {
-          size += chunk.length
-          if (size > (path === '/connection' ? 2048 : 256 * 1024)) return fail(413, 'Request too large')
-          chunks.push(chunk)
-        }
-        body = Buffer.concat(chunks).toString()
-        headers['content-type'] = 'application/json'
-      }
-      const controller = new AbortController()
-      res.on('close', () => controller.abort())
-      const response = await fetch(sdk.url + '/v1/channels/fracta' + path, {
-        method,
-        body,
-        headers,
-        signal: controller.signal,
-        redirect: 'error'
-      })
-      if (!response.ok && (response.status === 400 || response.status >= 500)) {
-        await response.body?.cancel()
-        return fail(
-          response.status,
-          response.status === 400 ? 'Check the goal, data format and limits' : 'Channel unavailable'
-        )
-      }
-      for (const name of ['content-type', 'content-disposition']) {
-        const value = response.headers.get(name)
-        if (value) res.setHeader(name, value)
-      }
-      res.writeHead(response.status)
-      if (!response.body) {
-        res.end()
-        return
-      }
-      await pipeline(response.body, res)
-    } catch {
-      if (!res.destroyed && !res.headersSent) fail(502, 'Channel unavailable')
-    }
+  const app = new Hono<Environment>()
+  app.notFound((c) => c.json({ error: 'Unknown route' }, 404))
+  app.onError((_error, c) => c.json({ error: 'Channel unavailable' }, 502))
+  app.use('*', async (c, next) => {
+    const { method, headers, url } = c.env.incoming
+    if ('http://' + headers.host !== origin || (headers.origin && headers.origin !== origin))
+      return c.json({ error: 'Invalid origin' }, 403)
+    if (method === 'HEAD' || (url !== c.req.path && !url?.startsWith('/?'))) return c.notFound()
+    const nonce = secret()
+    c.set('nonce', nonce)
+    const cookie = headers.cookie?.match(/(?:^|; *)fracta=([0-9a-f]{64})(?:;|$)/)?.[1]
+    const owner = cookie ?? secret()
+    c.set('owner', createHash('sha256').update(owner).digest('hex'))
+    await next()
+    c.header('cache-control', 'no-store')
+    c.header('x-content-type-options', 'nosniff')
+    c.header(
+      'content-security-policy',
+      `default-src 'none'; style-src 'self' 'sha256-${styleHash}' 'nonce-${nonce}'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`
+    )
+    if (!cookie)
+      c.header('set-cookie', 'fracta=' + owner + '; Path=/; SameSite=Strict; HttpOnly; Max-Age=2592000')
   })
+  app.get('/', async (c) => {
+    const html = await readFile('dist/index.html', 'utf8')
+    return c.html(html.replaceAll('FRACTA_CSP_NONCE', c.get('nonce')))
+  })
+  app.get('/assets/:file', async (c) => {
+    const match = /^\/assets\/[a-zA-Z0-9_-]+\.(js|css|woff2)$/.exec(c.req.path)
+    if (!match) return c.notFound()
+    const data = await readFile('dist' + c.req.path).catch(() => null)
+    if (!data) return c.notFound()
+    c.header('content-type', assets.get(match[1]))
+    return c.body(data)
+  })
+  const proxy: Handler<Environment> = async (c) => {
+    const { method, path } = c.req
+    const headers: Record<string, string> = { ...privateHeaders, 'x-fracta-owner': c.get('owner') }
+    const cursor = c.req.header('last-event-id')
+    if (cursor) headers['last-event-id'] = cursor
+    let body: string | undefined
+    if (method === 'POST') {
+      if (c.req.header('content-type')?.split(';')[0] !== 'application/json')
+        return c.json({ error: 'Expected JSON' }, 415)
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of c.env.incoming) {
+        size += chunk.length
+        if (size > (path === '/connection' ? 2048 : 256 * 1024))
+          return c.json({ error: 'Request too large' }, 413)
+        chunks.push(chunk)
+      }
+      body = Buffer.concat(chunks).toString()
+      headers['content-type'] = 'application/json'
+    }
+    const response = await fetch(sdk.url + '/v1/channels/fracta' + path, {
+      method,
+      body,
+      headers,
+      signal: path.endsWith('/events') ? undefined : c.req.raw.signal,
+      redirect: 'error'
+    })
+    if (response.status === 400 || response.status >= 500) {
+      await response.body?.cancel()
+      return Response.json(
+        { error: response.status === 400 ? 'Check the goal, data format and limits' : 'Channel unavailable' },
+        { status: response.status }
+      )
+    }
+    const output = new Headers()
+    for (const name of ['content-type', 'content-disposition']) {
+      const value = response.headers.get(name)
+      if (value) output.set(name, value)
+    }
+    return new Response(response.body, { status: response.status, headers: output })
+  }
+  const run = '/runs/:id{[0-9a-f-]{36}}'
+  app.get('/mode', proxy)
+  app.on(['POST', 'DELETE'], '/connection', proxy)
+  app.post('/runs', proxy)
+  app.get(run, proxy)
+  app.get(run + '/events', proxy)
+  app.get(run + '/artifacts/:key{[a-z0-9.-]+}', proxy)
+  app.post(run + '/:action{cancel|resume}', proxy)
+  const ui = createServer(getRequestListener(app.fetch, { overrideGlobalObjects: false }))
   ui.listen(port, '127.0.0.1')
   await once(ui, 'listening')
   const address = ui.address()

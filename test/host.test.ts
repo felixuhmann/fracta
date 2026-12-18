@@ -74,3 +74,47 @@ test('the loopback proxy isolates owners, replays SSE and restores a checked art
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('the Hono gateway limits public routes, payloads and browser permissions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fracta-gateway-'))
+  const server = await launch(root)
+  try {
+    const request = (path: string, init?: RequestInit) => fetch(server.origin + path, init)
+    for (const path of [
+      '/v1/tools',
+      '/initialize',
+      '/mode?other',
+      '/src/server.ts',
+      '/assets/config.json',
+      '/assets/missing.js',
+      '/runs/invalid'
+    ]) {
+      assert.equal((await request(path)).status, 404, path)
+    }
+    assert.equal((await request('/mode', { method: 'HEAD' })).status, 404)
+    const mode = await request('/mode')
+    assert.equal(mode.status, 200)
+    assert.equal(mode.headers.get('cache-control'), 'no-store')
+    assert.equal(mode.headers.get('x-content-type-options'), 'nosniff')
+    assert.match(mode.headers.get('set-cookie')!, /SameSite=Strict; HttpOnly/)
+    assert.doesNotMatch(mode.headers.get('content-security-policy')!, /unsafe-inline/)
+    assert.equal((await request('/connection', { method: 'POST', body: '{}' })).status, 415)
+    for (const [path, size] of [
+      ['/connection', 2048],
+      ['/runs', 256 * 1024]
+    ] as const) {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(size))
+          controller.enqueue(new Uint8Array([0]))
+          controller.close()
+        }
+      })
+      const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' }
+      assert.equal((await request(path, init)).status, 413)
+    }
+  } finally {
+    await server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

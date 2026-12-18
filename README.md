@@ -14,13 +14,23 @@ npm start
 ```
 
 1. Open [Fracta](http://127.0.0.1:3000). Set `PORT` before starting to change the port.
-2. Describe the result you want in **Prompt**. Paste optional notes, code, or data into **Reference text**.
-3. Get an API key from the [xAI console](https://console.x.ai/). Enter it in **xAI API key** and choose **Connect Grok**. Select a text model available to your account.
+2. Select **New run** in the sidebar or the mobile menu. Describe the result you want in **Prompt**. Paste optional notes, code, or data into **Reference text**.
+3. Get an API key from the [xAI console](https://console.x.ai/). Open **Connect Grok** in the header and enter your **xAI API key**. Select **Connect Grok** in the dialog. Select a text model available to your account.
 4. Check **Run guardrails**, then select **Start run**. Each model request can incur charges. A simple answer normally takes three requests for grading, writing, and review.
 5. Select a task to inspect its decision and files. If Fracta asks a question, enter your answer in **Resolution** and resume.
 6. Preview or download `answer.md`. Fracta displays Markdown as plain text. It can return code but cannot execute it, browse the web, or act on other services.
 
-The key stays in the local server's memory for your browser session. To clear it, choose **New run** and **Disconnect**, or stop the server. Closing a tab leaves the server running. Fracta sends your prompt, relevant reference text, clarifications, and work products to xAI over HTTPS. Keep secrets out of those inputs. The server saves run data on disk.
+The key stays in the local server's memory for your browser session. To clear it, select **Connected**, then **Disconnect**, or stop the server. Closing a tab leaves the server running. Fracta sends your prompt, relevant reference text, clarifications, and work products to xAI over HTTPS. Keep secrets out of those inputs. The server saves run data on disk.
+
+## Explore the workspace
+
+Fracta opens a preview of **Mission control**. You can explore the example before you start a run. Select **Edit input** to change the data or import a CSV. On small screens, open the menu to switch examples.
+
+- **Graph** shows how tasks split. Drag the canvas to pan, use the zoom controls, or expand the graph. Select **Fit tree** to recenter. **Replay animation** repeats the entrance without starting any work. Fracta honors your device's reduced motion setting.
+- **Database** lists the same tasks. Search the table, select a column heading to sort, filter by status, or group by parent or status. Expand a group to see its tasks. These controls only change the view.
+- **Timeline** shows the most recent run events first.
+
+Select a graph node or table row to inspect the task, review decisions, and verified files. Press Command+K or Ctrl+K to search for a task or file across the current tree.
 
 ## Adjust the limits
 
@@ -72,6 +82,14 @@ npm run live
 
 In this mode, examples use SDK sessions. Connecting an xAI key switches your own prompts to the selected xAI model.
 
+## Develop the frontend
+
+The React and TypeScript frontend lives in `web/`. Vite builds it into `dist/`. Hono serves the app and forwards allowed requests to the private SDK channel. Both `npm start` and `npm run live` build the frontend before launching the server.
+
+Run `npm run dev` to rebuild on frontend edits. Refresh the page after a rebuild. Restart the command for server changes. This keeps the app and its HTTP-only session cookie on the same loopback origin during development.
+
+The UI uses Radix components, local shadcn-style controls, Tailwind CSS, and the theme variables in `web/style.css`. D3 computes the tree layout and handles pan and zoom. The browser loads fonts and scripts locally.
+
 ## Verify changes
 
 ```sh
@@ -83,7 +101,7 @@ npm run validate
 npm run evals -- --list
 ```
 
-The browser test runs the local app with simulated xAI HTTP replies. It checks connection isolation, spending and session limits, reconnection, review, and Markdown preview. It also reloads a running example, opens a downloaded dashboard offline, and resumes a blocked task on a phone-sized viewport. HTTP tests restart the server and check event replay and download authorization. Listing evals makes no model calls.
+The browser test runs the local app with simulated xAI HTTP replies. It checks connection isolation, spending and session limits, reconnection, review, and Markdown preview. It checks graph motion, task search, database grouping, and status filters. It also reloads a running example, opens a downloaded dashboard offline, imports a changed CSV, and resumes a blocked task on a phone-sized viewport. Run `SCREENSHOTS=1 npm run browser` to save desktop and mobile screenshots in `.audit/`. HTTP tests restart the server and check event replay and download authorization. Listing evals makes no model calls.
 
 After SDK sign-in, stop the live server before running `npm run smoke:live`. This checks a real grade, worker, and file download. Add `-- --dashboard` to run both examples. The script prints elapsed time, usage, cost when available, and the number of corrections. It writes a filtered event fixture and any dashboard under `~/.fracta/checks`. Use `npm run evals` to execute live SDK cases.
 
