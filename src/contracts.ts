@@ -10,7 +10,7 @@ const id = z
   .string()
   .regex(/^[a-z][a-z0-9-]{0,39}$/)
   .refine((s) => !['source', 'constructor', 'prototype'].includes(s))
-const reason = z.string().trim().min(1).max(600)
+const reason = z.string().trim().min(1).max(20000)
 export const file = z.strictObject({
   artifact: filename,
   schema: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
@@ -19,27 +19,27 @@ export const file = z.strictObject({
 export const checks = ['document'] as const
 export const contract = z.strictObject({
   id,
-  goal: z.string().trim().min(1).max(16000),
-  inputs: z.array(file.extend({ from: z.union([id, z.literal('source')]) })).max(8),
+  goal: z.string().trim().min(1).max(64000),
+  inputs: z.array(file.extend({ from: z.union([id, z.literal('source')]) })).max(32),
   outputs: z.array(file).min(1).max(6),
   checks: z.array(z.enum(checks)).min(1).max(8)
 })
 export type Contract = z.infer<typeof contract>
 export const responses = {
   grader: z.discriminatedUnion('decision', [
-    z.strictObject({
+    z.object({
       decision: z.literal('ready'),
       evidence: reason,
-      workstreams: z.array(z.string().trim().min(1).max(160)).min(1).max(32),
+      workstreams: z.array(z.string().trim().min(1).max(2000)).min(1).max(100),
       estimatedSeconds: z.int().positive(),
       estimatedBytes: z.int().positive()
     }),
-    z.strictObject({ decision: z.literal('split'), evidence: reason }),
-    z.strictObject({ decision: z.literal('blocked'), evidence: reason, question: reason })
+    z.object({ decision: z.literal('split'), evidence: reason }),
+    z.object({ decision: z.literal('blocked'), evidence: reason, question: reason })
   ]),
-  planner: z.strictObject({ children: z.array(contract).min(2).max(32), coverage: reason }),
-  reviewer: z.strictObject({ approved: z.boolean(), evidence: reason }),
-  worker: z.strictObject({ report: reason })
+  planner: z.object({ children: z.array(contract).min(2).max(64), coverage: reason }),
+  reviewer: z.object({ approved: z.boolean(), evidence: reason }),
+  worker: z.object({ report: reason })
 }
 export type Grade = z.output<typeof responses.grader>
 const markdown = file.extend({
@@ -60,11 +60,11 @@ export const documentChild = contract.extend({
         })
       ])
     )
-    .max(8),
+    .max(32),
   outputs: z.array(markdown).length(1),
   checks: z.array(z.literal('document')).length(1)
 })
-const documentPlan = responses.planner.extend({ children: z.array(documentChild).min(2).max(32) })
+const documentPlan = responses.planner.extend({ children: z.array(documentChild).min(2).max(64) })
 export function roleSchema(role: Role, task: Contract) {
   return role === 'planner' && task.checks.includes('document') ? documentPlan : responses[role]
 }
@@ -99,6 +99,8 @@ export type Outcome = {
   text: string
   files: Files
   usage?: Usage
+  /** Why a failed turn failed, for retry feedback. */
+  error?: string
 }
 export interface Session {
   id: string
@@ -122,11 +124,25 @@ export interface Driver {
   recover(job: Job, sessionId?: string, admission?: Admission): Promise<Session | null>
   publish(file: Publication): Promise<void>
 }
-export function reply<R extends Role>(role: R, text: string): z.output<(typeof responses)[R]> {
-  if (!text || Buffer.byteLength(text) > 32768) throw Error('Missing or oversized role response')
+/** Parses a role reply against a schema, tolerating Markdown fences or prose around the JSON object. */
+export function parseReply<T extends z.ZodType>(role: Role, schema: T, text: string): z.output<T> {
+  if (!text || Buffer.byteLength(text) > 2 * bytesLimit)
+    throw Error('Missing or oversized ' + role + ' response')
+  let value: unknown
   try {
-    return responses[role].parse(JSON.parse(text)) as z.output<(typeof responses)[R]>
+    value = JSON.parse(text)
   } catch {
-    throw Error('Invalid ' + role + ' JSON')
+    try {
+      value = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+    } catch {
+      throw Error('Invalid ' + role + ' JSON: no JSON object found')
+    }
   }
+  const result = schema.safeParse(value)
+  if (result.success) return result.data
+  const issues = result.error.issues.map((i) => (i.path.join('.') || 'reply') + ': ' + i.message)
+  throw Error('Invalid ' + role + ' JSON: ' + issues.slice(0, 5).join('; '))
+}
+export function reply<R extends Role>(role: R, text: string): z.output<(typeof responses)[R]> {
+  return parseReply(role, responses[role], text) as z.output<(typeof responses)[R]>
 }

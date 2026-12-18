@@ -499,8 +499,7 @@ export class Coordinator {
         return
       }
       try {
-        if (outcome.status === 'failed' || (a.tool && n.role !== 'worker'))
-          throw Error('Turn failed or used disallowed tools')
+        if (outcome.status === 'failed') throw Error(outcome.error || 'Turn failed')
         await this.apply(run, n, a, outcome)
       } catch (error) {
         n.feedback = (error as Error).message

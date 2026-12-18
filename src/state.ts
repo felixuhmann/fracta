@@ -169,7 +169,7 @@ export function publicText(run: Run, value: string, files?: Files) {
   const text = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
   if (!text || isPrivate(run, value, files) || (text !== value && isPrivate(run, text, files)))
     return '[Details withheld]'
-  return text.length > 600 ? text.slice(0, 599) + '…' : text
+  return text.length > 4000 ? text.slice(0, 3999) + '…' : text
 }
 export function node(task: Contract, order: number, parentId?: string): Node {
   return {

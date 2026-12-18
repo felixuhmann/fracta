@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test, type TestContext } from 'node:test'
 import { z } from 'zod'
-import { bytesLimit, roleSchema, type Job, type OutputActivity } from '../src/contracts.ts'
+import { bytesLimit, reply, roleSchema, type Job, type OutputActivity } from '../src/contracts.ts'
 import { complete, listModels } from '../src/xai.ts'
 
 const key = 'fake-secret-key'
@@ -160,9 +160,14 @@ test('malformed, oversized, truncated and undeclared responses fail without leak
   let finish = 'stop'
   mock(t, () => response(text, finish))
   const failed = { status: 'failed', text: '', files: {}, usage }
+  const fails = async (task = job) => {
+    const { error, ...rest } = await run(task)
+    assert.deepEqual(rest, failed)
+    assert.ok(error)
+    assert.doesNotMatch(error, /fake-secret-key|private/)
+  }
   for (const invalid of [
     { files: answer.files },
-    { ...answer, extra: true },
     { ...answer, files: {} },
     { ...answer, files: { 'answer.md': '   ' } },
     { ...answer, files: { 'part-other.md': 'wrong file' } },
@@ -170,14 +175,14 @@ test('malformed, oversized, truncated and undeclared responses fail without leak
     { ...answer, files: { 'answer.md': '€'.repeat(11) } }
   ]) {
     text = JSON.stringify(invalid)
-    assert.deepEqual(await run(), failed)
+    await fails()
   }
   text = 'private response body'
-  assert.deepEqual(await run({ ...job, role: 'grader' }), failed)
+  await fails({ ...job, role: 'grader' })
   text = JSON.stringify(answer)
-  assert.deepEqual(await run({ ...job, role: 'reviewer' }), failed)
+  await fails({ ...job, role: 'reviewer' })
   finish = 'length'
-  assert.deepEqual(await run(), failed)
+  await fails()
 })
 
 test('HTTP, transport and JSON errors never disclose the key or upstream body', async (t) => {
@@ -195,7 +200,9 @@ test('HTTP, transport and JSON errors never disclose the key or upstream body', 
       assert.doesNotMatch(error.stack ?? error.message, /fake-secret-key|private response body/)
       return true
     })
-    assert.deepEqual(await run(), { status: 'failed', text: '', files: {} })
+    const { error, ...rest } = await run()
+    assert.deepEqual(rest, { status: 'failed', text: '', files: {} })
+    assert.doesNotMatch(error!, /fake-secret-key|private response body/)
   }
 })
 
@@ -301,12 +308,10 @@ test('incomplete or invalid streams fail closed and retain reported usage', asyn
     [...Array(9).fill(chunk({ content: 'x'.repeat(bytesLimit) })), chunk({}, 'stop'), bill, '[DONE]'],
     [chunk({ content }, 'stop'), bill, 'malformed', '[DONE]']
   ]) {
-    assert.deepEqual(await run(), {
-      status: 'failed',
-      text: '',
-      files: {},
-      usage: { tokens: 42, cost: 0.0125 }
-    })
+    const { error, ...rest } = await run()
+    assert.deepEqual(rest, { status: 'failed', text: '', files: {}, usage: { tokens: 42, cost: 0.0125 } })
+    assert.ok(error)
+    assert.doesNotMatch(error, /fake-secret-key|malformed"|invalid"/)
   }
 })
 
@@ -320,4 +325,23 @@ test('cancelling while receiving output discards the draft and keeps usage alrea
   })
   assert.deepEqual(progress, [{ type: 'progress', bytes: 5 }])
   assert.deepEqual(result, { status: 'cancelled', text: '', files: {}, usage: { tokens: 42, cost: 0.0125 } })
+})
+
+test('roles get loose replies: long evidence, extra keys and fenced JSON are accepted', async (t) => {
+  const evidence = 'Checked every child against the goal. '.repeat(80).trim()
+  const fenced = '```json\n' + JSON.stringify({ approved: true, evidence, note: 'extra' }) + '\n```'
+  const requests = mock(t, () => response(fenced))
+  const result = await run({ ...job, role: 'reviewer' })
+  assert.equal(result.status, 'completed')
+  assert.deepEqual(reply('reviewer', result.text), { approved: true, evidence })
+  assert.deepEqual(JSON.parse(await requests[0].text()).response_format, { type: 'json_object' })
+})
+
+test('a failed turn reports why it failed', async (t) => {
+  mock(t, () => response('{"approved":"maybe"}'))
+  const result = await run({ ...job, role: 'reviewer' })
+  assert.equal(result.status, 'failed')
+  assert.match(result.error!, /Invalid reviewer JSON.*approved/)
+  mock(t, () => new Response('nope', { status: 500 }))
+  assert.match((await run({ ...job, role: 'reviewer' })).error!, /xAI request failed with status 500/)
 })

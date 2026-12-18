@@ -72,7 +72,7 @@ function workspace(job: Job) {
   return files
 }
 
-type Terminal = z.infer<typeof completion> & { usedTool: boolean; status: Outcome['status'] }
+type Terminal = z.infer<typeof completion> & { status: Outcome['status'] }
 
 async function follow(
   session: ChannelSession,
@@ -83,7 +83,6 @@ async function follow(
   const decoder = new TextDecoder()
   let pending = ''
   let next = startIndex
-  let usedTool = false
   try {
     for (;;) {
       const { value, done } = await reader.read()
@@ -96,13 +95,12 @@ async function follow(
         if (sessionId !== session.id) throw Error('Wrong session in event stream')
         if (index < next) continue
         next = index + 1
-        if (type === 'turn.completed') return { usedTool, status: 'completed', ...completion.parse(data) }
+        if (type === 'turn.completed') return { status: 'completed', ...completion.parse(data) }
         if (type === 'turn.failed') {
           const cancelled = z.object({ status: z.literal('cancelled') }).safeParse(data).success
-          return { usedTool, status: cancelled ? 'cancelled' : 'failed' }
+          return { status: cancelled ? 'cancelled' : 'failed' }
         }
         if (type === 'actions.requested') {
-          usedTool = true
           const batch = toolCalls.safeParse(data)
           const actions = new Set<ToolAction>()
           for (const call of batch.data?.calls ?? []) {
@@ -170,11 +168,7 @@ export class GrokDriver implements Driver {
       !snapshot.events.some((e) => e.type === 'turn.completed' || e.type === 'turn.failed')
     )
       throw Error('Grok session was interrupted without a terminal event')
-    return this.bind(
-      job,
-      handle,
-      snapshot.events.some((e) => e.type === 'actions.requested')
-    )
+    return this.bind(job, handle)
   }
 
   private async cost(id: string) {
@@ -192,7 +186,7 @@ export class GrokDriver implements Driver {
     }
   }
 
-  private bind(job: Job, handle: ChannelSession, previousTool = false): Session {
+  private bind(job: Job, handle: ChannelSession): Session {
     const { id } = handle
     let stopped = false
     return {
@@ -213,18 +207,19 @@ export class GrokDriver implements Driver {
         const empty = { text: '', files: {}, usage }
         if (stopped || terminal.status === 'cancelled' || done.status === 'cancelled')
           return { ...empty, status: 'cancelled' }
-        if (
-          terminal.status === 'failed' ||
-          done.status === 'error' ||
-          (job.role !== 'worker' && (previousTool || terminal.usedTool))
-        )
-          return { ...empty, status: 'failed' }
+        if (terminal.status === 'failed' || done.status === 'error')
+          return { ...empty, status: 'failed', error: 'Grok turn failed' }
         const text = done.result ?? terminal.result ?? ''
         try {
           const files = job.role === 'worker' ? await this.outputs(job, id) : {}
           return stopped ? { ...empty, status: 'cancelled' } : { status: 'completed', text, files, usage }
-        } catch {
-          return { ...empty, status: stopped ? 'cancelled' : 'failed' }
+        } catch (error) {
+          if (stopped) return { ...empty, status: 'cancelled' }
+          return {
+            ...empty,
+            status: 'failed',
+            error: 'Could not read worker output: ' + (error as Error).message
+          }
         }
       }
     }

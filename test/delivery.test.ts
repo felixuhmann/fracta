@@ -18,8 +18,8 @@ test('the public API rejects old simulation requests and out-of-range budgets', 
     { csv: 'data' },
     { numbers: [1] },
     { limits: { spending: 0 } },
-    { limits: { nodes: 61 } },
-    { limits: { retries: 6 } }
+    { limits: { nodes: 501 } },
+    { limits: { retries: 21 } }
   ]) {
     assert.equal(createBody.safeParse({ goal: 'Write an outline', ...extra }).success, false)
     assert.equal(resumeBody.safeParse({ revision: 1, ...extra }).success, false)
