@@ -101,16 +101,16 @@ Open **Run guardrails** before starting or resuming to change any default. The c
 
 | Default | Enforcement |
 | --- | --- |
-| **40 session starts per run** | Count all role attempts including rejected plans, repairs, re-grades, retries and admitted turns cancelled while queued. Replaying a session or reading a file is free of starts. |
-| **2 running, 4 outstanding** | Count outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
-| **12 nodes, depth 3** | Root is depth zero. Count the current proposed tree including the root. Preserve replaced revisions in history. A limit never makes a task ready. |
-| **1 revision per node** | Charge a rejected split to its planner node and a failed output to its leaf. Keep stable node identities and revision counters through replans. Pause for a decision if a second correction would be needed. |
-| **90 seconds waiting, 300 seconds running** | Start the queue deadline at dispatch and the separate turn deadline at `turn.started`. On expiry, stop the attempt and report the phase that timed out. |
-| **1 retry** | Retry a failed request or invalid role reply. Zero disables retries. |
-| **128 KiB per worker** | Limit the total output bytes from an attempt. The host also caps each file at 128 KiB. |
+| **400 session starts per run** | Count all role attempts including rejected plans, repairs, re-grades, retries and admitted turns cancelled while queued. Replaying a session or reading a file is free of starts. |
+| **4 running, 8 outstanding** | Count outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
+| **60 nodes, depth 6** | Root is depth zero. Count the current proposed tree including the root. Preserve replaced revisions in history. A limit never makes a task ready. |
+| **3 revisions per node** | Charge a rejected split to its planner node and a failed output to its leaf. Keep stable node identities and revision counters through replans. Pause for a decision once the corrections are used up. |
+| **600 seconds waiting, 1200 seconds running** | Start the queue deadline at dispatch and the separate turn deadline at `turn.started`. On expiry, stop the attempt and report the phase that timed out. |
+| **3 retries** | Retry a failed request or invalid role reply, passing the specific failure reason as feedback. Zero disables retries. |
+| **1 MiB per worker** | Limit the total output bytes from an attempt. The host also caps each file at 1 MiB. |
 | **No spending threshold** | When configured, stop new starts at the threshold or if reported cost is unknown. |
 
-For a successful example run on the first pass with `N` nodes and `S` splits, budget `N` grades, `S` plans, `S` reviews and `N − S` workers. That totals **`2N + S`**. Each split adds at least two edges, so `2S ≤ N − 1`. At 12 nodes there are at most five splits, giving **29 starts and 11 spare**. The five-node dashboard needs 12. A document run adds one final answer review, so a single leaf needs three starts. Repairs and retries share the spare capacity. A run may still pause if several branches need work.
+For a successful example run on the first pass with `N` nodes and `S` splits, budget `N` grades, `S` plans, `S` reviews and `N − S` workers. That totals **`2N + S`**. Each split adds at least two edges, so `2S ≤ N − 1`. At 12 nodes there are at most five splits, giving **29 starts**, far below the default budget. The five-node dashboard needs 12. A document run adds one final answer review, so a single leaf needs three starts. Repairs and retries share the spare capacity. A run may still pause if several branches need work.
 
 - Serialize admissions in the coordinator. Reserve one start against a unique run, node, revision, role and attempt before `send()`. Convert the reservation to a counted start on admission. Release only confirmed non-starts. Hold ambiguous reservations until reconciled.
 - Before expanding a split, account for all spent and reserved starts plus the minimum remaining roles across the proposed tree. Count each role once. Assume ungraded children can be leaves and recompute on each split. Pause if the total would exceed the configured budget. With the default budget, refuse start 41. Preserve completed work and report the shortfall.
@@ -157,13 +157,13 @@ import { defineAgent } from "@grok/agent-sdk";
 
 export default defineAgent({
   name: "Fracta",
-  tools: ["read", "edit", "ls"],
+  tools: ["read", "edit", "ls", "webSearch", "webFetch"],
   local: { sandbox: true },
   concurrency: { maxRunningTurns: 2 },
 });
 ```
 
-All roles on this mount share the file allowlist. Give non-worker roles empty session workspaces, pass their contracts in the message and reject model tool calls in their traces. Keep shell disabled. The SDK adds MCP separately, so inspect discovered connections and test effective access. Use [strict project loading][config] plus `agent-sdk validate --dir .` and `agent-sdk info --dir . --json` before any live turn.
+All roles on this mount share the file allowlist. Give non-worker roles empty session workspaces and pass their contracts in the message. Every role may use the web tools. Role replies are parsed leniently: unknown keys are dropped and JSON wrapped in prose or Markdown fences is accepted. Keep shell disabled. The SDK adds MCP separately, so inspect discovered connections and test effective access. Use [strict project loading][config] plus `agent-sdk validate --dir .` and `agent-sdk info --dir . --json` before any live turn.
 
 ### Channel and session lifecycle
 

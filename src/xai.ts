@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   bytesLimit,
   filename,
+  parseReply,
   reply,
   responses,
   roleSchema,
@@ -40,14 +41,17 @@ async function request(
   signal: AbortSignal,
   body?: string
 ): Promise<Response> {
+  // Errors are shown to the model on retry, so never include the key or upstream body.
   const response = await fetch('https://api.x.ai/v1/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     redirect: 'error',
     signal,
     body
+  }).catch(() => {
+    throw Error('xAI request could not be sent')
   })
-  if (!response.ok) throw Error('xAI request failed')
+  if (!response.ok) throw Error('xAI request failed with status ' + response.status)
   return response
 }
 
@@ -229,7 +233,13 @@ export async function complete(
       { role: 'user', content }
     ]
     signal.throwIfAborted()
-    const payload = { model, messages, stream: true, stream_options: { include_usage: true } }
+    const payload = {
+      model,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      response_format: { type: 'json_object' }
+    }
     await record?.(job.title, 'request', payload)
     const response = await request(key, 'chat/completions', signal, JSON.stringify(payload))
     const raw = response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')
@@ -239,15 +249,19 @@ export async function complete(
     account(result.usage)
     await record?.(job.title, 'response', raw)
     signal.throwIfAborted()
-    const text = choice.parse(result.choices[0]).message.content
+    const first = result.choices[0] as { finish_reason?: string } | undefined
+    if (first?.finish_reason === 'length') throw Error('Reply was cut off at the model output limit')
+    const text = choice.parse(first).message.content
     if (worker) {
-      const { report, files } = worker.parse(JSON.parse(text))
+      const { report, files } = parseReply('worker', worker, text)
       return { status: 'completed', text: JSON.stringify({ report }), files, usage }
     }
     reply(job.role, text)
     return { status: 'completed', text, files: {}, usage }
-  } catch {
-    const status = signal.aborted ? 'cancelled' : 'failed'
-    return { status, text: '', files: {}, ...(usage && { usage }) }
+  } catch (error) {
+    if (signal.aborted) return { status: 'cancelled', text: '', files: {}, ...(usage && { usage }) }
+    // A SyntaxError message can quote the upstream body, so replace it.
+    const reason = error instanceof SyntaxError ? 'xAI returned malformed JSON' : (error as Error).message
+    return { status: 'failed', text: '', files: {}, error: reason, ...(usage && { usage }) }
   }
 }

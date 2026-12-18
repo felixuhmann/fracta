@@ -1,14 +1,14 @@
-export const bytesLimit = 128 * 1024
+export const bytesLimit = 1024 * 1024
 export const defaults = {
-  starts: 40,
-  nodes: 12,
-  depth: 3,
-  revisions: 1,
-  retries: 1,
+  starts: 400,
+  nodes: 60,
+  depth: 6,
+  revisions: 3,
+  retries: 3,
   maxBytes: bytesLimit,
   spending: null,
-  running: 2,
-  outstanding: 4,
-  queueSeconds: 90,
-  turnSeconds: 300
+  running: 4,
+  outstanding: 8,
+  queueSeconds: 600,
+  turnSeconds: 1200
 }

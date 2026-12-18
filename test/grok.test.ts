@@ -195,7 +195,7 @@ test('a prompt without context starts a worker with an empty workspace', async (
   assert.doesNotMatch(message, /Meet on Monday|private/)
 })
 
-test('decision roles have empty workspaces and fail on model tool use without dropping usage', async (t) => {
+test('decision roles have empty workspaces and may use web tools', async (t) => {
   const { driver, state } = setup(t)
   state.events = [event(1, 'actions.requested'), finished]
   for (const role of ['grader', 'planner', 'reviewer'] as const) {
@@ -205,7 +205,7 @@ test('decision roles have empty workspaces and fail on model tool use without dr
     assert.doesNotMatch(send.message, /private|Meet on Monday/)
     assert.deepEqual(JSON.parse(send.message).replySchema, z.toJSONSchema(roleSchema(role, job.task)))
     const result = await session.wait(0, ignore)
-    assert.equal(result.status, 'failed')
+    assert.equal(result.status, 'completed')
     assert.equal(result.usage?.tokens, 24)
   }
   assert.deepEqual(state.calls, [])
@@ -234,8 +234,8 @@ test('recovery uses the owned prompt, saved index and terminal bytes even after 
   assert.deepEqual(result, { status: 'completed', text, files: {}, usage: { tokens: 24, cost: null } })
   assert.equal(state.sends.length, 1)
   state.events[1] = event(1, 'actions.requested')
-  const invalid = await driver.recover(grader, sessionId)
-  assert.equal((await invalid!.wait(2, ignore)).status, 'failed')
+  const withTool = await driver.recover(grader, sessionId)
+  assert.equal((await withTool!.wait(2, ignore)).status, 'completed')
 })
 
 test('ambiguous admissions, stale IDs and interrupted sessions cannot be adopted or resent', async (t) => {

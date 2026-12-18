@@ -325,9 +325,21 @@ test('depth, node, minimum future cost and unavailable estimate pause before chi
     assert.ok(!r.nodes[0].approved)
   }
 })
+test('a failed turn passes its real reason to the retry', async () => {
+  const { c, jobs } = setup(() => ({
+    status: 'failed',
+    text: '',
+    files: {},
+    error: 'Invalid grader JSON: evidence: too long'
+  }))
+  const { id } = await c.create(owner, request)
+  await until(c, id, 'paused')
+  assert.match(jobs[1].feedback!, /evidence: too long/)
+  assert.doesNotMatch(jobs[1].feedback!, /disallowed tools/)
+})
 test('malformed JSON retries once and repeated failure pauses without a repair', async () => {
   const { c, jobs } = setup(() => ({ status: 'completed', text: 'no', files: {} }))
-  const { id } = await c.create(owner, request)
+  const { id } = await c.create(owner, { ...request, limits: { retries: 1 } })
   const paused = await until(c, id, 'paused')
   assert.equal(paused.starts, 2)
   assert.match(jobs[1].feedback!, /Invalid grader/)
@@ -378,7 +390,7 @@ test('a twelve-node document with five splits needs thirty starts including answ
 })
 test('40 starts count across resumptions and the 41st is refused', async () => {
   const { c, jobs } = setup(() => ({ status: 'failed', text: '', files: {} }))
-  const { id } = await c.create(owner, request)
+  const { id } = await c.create(owner, { ...request, limits: { starts: 40, retries: 1 } })
   for (let starts = 2; starts <= 40; starts += 2) {
     const r = await until(c, id, 'paused')
     assert.equal(r.starts, starts)
@@ -422,7 +434,8 @@ test('reviewer objections require another independent review', async () => {
 })
 test('two turns run, two queue, and a fifth waits outside the SDK. Queued cancellation is final', async () => {
   const { c } = setup(answer, 75)
-  const runs = await Promise.all(Array.from({ length: 5 }, () => c.create(owner, request)))
+  const limits = { running: 2, outstanding: 4 }
+  const runs = await Promise.all(Array.from({ length: 5 }, () => c.create(owner, { ...request, limits })))
   await sleep(10)
   const states = runs.map((r) => c.get(owner, r.id))
   assert.deepEqual(
@@ -523,7 +536,7 @@ test('explicit resume regrades a timed-out worker with the old deadline and new 
     (job) => (job.task.id === 'root' && job.role === 'worker' && job.revision === 1 ? 1000 : 1),
     100
   )
-  const { id } = await c.create(owner, prompt)
+  const { id } = await c.create(owner, { ...prompt, limits: { turnSeconds: 300 } })
   const paused = await until(c, id, 'paused')
   assert.deepEqual(
     jobs.map((job) => job.role),
