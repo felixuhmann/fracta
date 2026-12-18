@@ -1,4 +1,4 @@
-import {defineChannel, GET, POST, type ChannelHandlerArgs} from '@grok/agent-sdk/channels'
+import {defineChannel, GET, POST, type ChannelHandlerArgs,type ChannelStartArgs} from '@grok/agent-sdk/channels'
 import {z} from 'zod'
 import {Coordinator,RequestError} from '../../../src/coordinator.ts'
 import {FixtureDriver} from '../../../src/fixture.ts'
@@ -6,12 +6,16 @@ import {GrokDriver} from '../../../src/grok.ts'
 import {createBody,resumeBody} from '../../../src/mission.ts'
 import type {Run} from '../../../src/state.ts'
 
+let services:ChannelStartArgs
 let startup:Promise<Coordinator>|undefined
-async function start(req:Request,args:ChannelHandlerArgs) {
+async function start(req:Request,auth:ChannelHandlerArgs["auth"]) {
   const live=req.headers.get('x-fracta-mode')==='live'
-  const sdk=new GrokDriver(args,new URL(req.url).origin,req.headers.get('authorization')!.slice(7))
+  const sdk=new GrokDriver({
+    send:(message,options)=>services.send(message,{...options,auth}),
+    getSession:services.getSession,callTool:services.callTool,artifacts:services.artifacts
+  },new URL(req.url).origin,req.headers.get('authorization')!.slice(7))
   const fixture=new FixtureDriver()
-  const files=args.host.files
+  const files=services.host.files
   const scope={scope:'deployment'} as const
   const coordinator=new Coordinator(live?sdk:{
     open:job=>fixture.open(job),recover:(job,id)=>fixture.recover(job,id),
@@ -25,7 +29,7 @@ async function start(req:Request,args:ChannelHandlerArgs) {
       return runs
     },
     async save(run){await files.write('runs/'+run.id+'.json',JSON.stringify(run),scope)}
-  },90000,p=>args.waitUntil(p))
+  },90000,p=>services.waitUntil(p))
   await coordinator.restore()
   return coordinator
 }
@@ -64,7 +68,7 @@ function handle(action:Action) {
     const owner=req.headers.get('x-fracta-owner')
     if(!owner) return new Response(null,{status:403})
     try {
-      const coordinator=await (startup??=start(req,args))
+      const coordinator=await (startup??=start(req,args.auth))
       const result=await action(coordinator,owner,args.params.id,args,req)
       return result instanceof Response ? result : Response.json(result)
     } catch(error) {
@@ -78,7 +82,7 @@ function handle(action:Action) {
   }
 }
 const querySchema=z.strictObject({})
-export default defineChannel({onStop(){startup=undefined},routes:[
+export default defineChannel({onStart(args){services=args},onStop(){startup=undefined},routes:[
   GET('/initialize',{querySchema,handler:handle(()=>new Response(null,{status:204}))}),
   POST('/runs',{bodySchema:createBody,handler:handle((c,owner,_,a)=>c.create(owner,createBody.parse(a.body)))}),
   GET('/runs/:id',{querySchema,handler:handle((c,owner,id)=>c.get(owner,id))}),

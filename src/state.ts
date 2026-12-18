@@ -11,7 +11,7 @@ export type Node = {
   evidence?:string; feedback?:string; question?:string; outputs:Publication[]
 }
 export type Attempt = {
-  job:Job; phase:'opening'|'queued'|'running'|'uncertain'|'finished'
+  order:number; job:Job; phase:'opening'|'queued'|'running'|'uncertain'|'finished'
   sessionId?:string; turnId?:string; index:number; deadline:number; usage?:Usage
   revoked?:boolean; tool?:boolean; bindings:Record<string,string>
 }
@@ -88,17 +88,20 @@ export function firstPass(nodes:number,splits:number) {return 2*nodes+splits}
 export function minimumRemaining(run:Run,parent:Node,proposed:Contract[]) {
   const old=descendants(run,parent)
   const outside=Object.values(run.nodes).filter(n=>n!==parent&&!old.includes(n))
-  let total=1
+  let total=parent.role==='reviewer'&&parent.status==='running'?0:1
   for(const n of outside) {
     const admitted=['opening','running','queued'].includes(n.status)
     if(n.role==='grader') total+=admitted?1:2
     if(n.role==='worker'&&!admitted) total++
     if(n.role==='planner') total+= (admitted?1:2)+4
-    if(n.role==='reviewer') total+=(admitted?0:1)+2*n.proposal!.length
+    if(n.role==='reviewer') total+=(admitted?0:1)+firstPass(n.proposal!.length,0)
   }
   for(const task of proposed) {
     const current=old.find(n=>n.task.id===task.id)
-    if(current?.status==='completed' && isDeepStrictEqual(task,current.task)) continue
+    if(current && isDeepStrictEqual(task,current.task)) {
+      if(current.status==='completed') continue
+      if(current.role==='worker'){total++;continue}
+    }
     total+=2
   }
   return total

@@ -4,7 +4,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {Coordinator} from '../src/coordinator.ts'
 import {FixtureDriver,simulate} from '../src/fixture.ts'
 import {firstPass,type Run} from '../src/state.ts'
-import {dashboardPlan} from '../src/mission.ts'
+import {dashboardPlan,telemetryPlan} from '../src/mission.ts'
 import {reply,type Driver,type Job,type Outcome,type Publication,type Session} from '../src/contracts.ts'
 
 const owner='test'
@@ -230,4 +230,27 @@ test('a replayed terminal snapshot is never readmitted or published twice',async
   const restored=new Coordinator({async open(){assert.fail()},async recover(){assert.fail()},async publish(){assert.fail()}},store)
   await restored.restore()
   assert.deepEqual(restored.get(owner,id),c.get(owner,id))
+})
+test('a new handoff across branches regrades the affected cousins but preserves the checked parser',async()=>{
+  const {c,jobs}=setup(job=>{
+    if(job.role!=='planner') return simulate(job)
+    const root=job.task.id==='root'
+    const children=root?dashboardPlan():telemetryPlan()
+    if(job.revision>1) {
+      const display=dashboardPlan()[1].outputs[0]
+      if(root) children[1].goal='Publish the template for both consumers'
+      children[root?0:1].inputs.push({...display,from:'display'})
+    }
+    return {status:'completed',text:JSON.stringify({children,coverage:'Revised handoff'}),files:{}}
+  })
+  const {id}=await c.create(owner,dashboard)
+  const before=await until(c,id,'completed')
+  await c.resume(owner,id,{revision:before.revision,affected:['display','analyze'],resolution:'Supply the approved view to analysis too'})
+  const after=await until(c,id,'completed')
+  const workerIds=jobs.filter(j=>j.role==='worker').map(j=>j.task.id)
+  assert.equal(workerIds.filter(id=>id==='parse').length,1)
+  assert.equal(workerIds.filter(id=>id==='analyze').length,2)
+  assert.equal(workerIds.filter(id=>id==='display').length,2)
+  assert.ok(jobs.find(j=>j.task.id==='analyze'&&j.role==='worker'&&j.revision===2)?.files['view.html'])
+  assert.deepEqual(after.nodes.find(n=>n.id==='parse')!.outputs,before.nodes.find(n=>n.id==='parse')!.outputs)
 })

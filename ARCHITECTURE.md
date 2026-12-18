@@ -127,7 +127,7 @@ On reopening, revoke publication rights for affected attempts immediately. Withd
 
 ### First local experiment
 
-Use Node.js 22.13 or newer and a Grok Build account. Follow the [quickstart][sdk], record the installed version and pin the working SDK and model settings. The repository currently contains the plan only.
+Use Node.js 22.13 or newer and a Grok Build account. Follow the [quickstart][sdk], record the installed version and pin the working SDK and model settings. The checkout pins the SDK in package-lock.json. See the README for local commands.
 
 ```sh
 npm install --global @grok/agent-sdk

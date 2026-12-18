@@ -80,7 +80,7 @@ async function follow(session: ChannelSession, startIndex: number, emit: (e: Tur
 }
 
 export class GrokDriver implements Driver {
-  constructor(private args: ChannelHandlerArgs, private baseUrl: string, private token: string) {}
+  constructor(private args: Pick<ChannelHandlerArgs,'send'|'getSession'|'callTool'|'artifacts'>, private baseUrl: string, private token: string) {}
 
   private async request(path: string, method = 'GET'): Promise<unknown> {
     const response = await fetch(this.baseUrl + '/v1/' + path, {

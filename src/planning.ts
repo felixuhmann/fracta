@@ -40,6 +40,8 @@ export function checkProposal(run:Run,n:Node) {
   const old=descendants(run,n)
   const others=Object.values(run.nodes).filter(other=>other!==n&&!old.includes(other))
   const proposed=n.proposal!
+  if(proposed.some(task=>old.some(d=>d.task.id===task.id&&d.parentId!==n.task.id)))
+    throw Error('A nested task cannot replace its own branch')
   validateSplit(n.task,proposed,others.map(other=>other.task))
   for(const task of proposed) {
     const previous=children(run,n).find(child=>child.task.outputs.some(o=>task.outputs.some(f=>f.artifact===o.artifact)))
@@ -68,7 +70,8 @@ export function approve(run:Run,n:Node,next:()=>number) {
     const replacement=proposed.find(t=>t.id===child.task.id)
     if(isDeepStrictEqual(replacement,child.task)) continue
     changed.add(child.task.id)
-    for(const old of [child,...descendants(run,child)]) {
+    const retainBranch=replacement && child.approved
+    for(const old of retainBranch?[child]:[child,...descendants(run,child)]) {
       revoke(run,old,'Replaced contract')
       if(old!==child || !replacement) delete run.nodes[old.task.id]
     }
@@ -80,6 +83,7 @@ export function approve(run:Run,n:Node,next:()=>number) {
       if(old) {
         fresh.revision=old.revision+1
         fresh.corrections=old.corrections
+        fresh.proposal=old.proposal
       }
       run.nodes[task.id]=fresh
     }
@@ -98,8 +102,8 @@ function invalidateConsumers(run:Run,changed:Set<string>,next:()=>number) {
       changed.add(consumer.task.id)
       revoke(run,consumer,'Input version changed')
       consumer.revision++
-      if(consumer.approved) consumer.status='assembling'
-      else schedule(consumer,'grader',next())
+      consumer.approved=undefined
+      schedule(consumer,'grader',next())
     }
   }
 }

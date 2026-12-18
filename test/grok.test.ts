@@ -247,3 +247,16 @@ test('only an explicit display schema reference can omit its worker bytes',async
   await assert.rejects(driver.open({...job,files:{}}),/Missing worker input/)
   assert.equal(state.sends.length,0)
 })
+
+test('native SDK file tools round-trip an output and isolate a second workspace without a model',async()=>{
+  const {createFileSystemTools,tempFs}=await import('@cursor/sdk')
+  const first=createFileSystemTools(tempFs())
+  const second=createFileSystemTools(tempFs())
+  const path='result.json'
+  const fileText='{"maximum":42}'
+  assert.equal((await first.Write.execute({path,fileText})).result?.status,'success')
+  const read=(await first.Read.execute({path})).result
+  assert.equal(read?.status,'success')
+  if(read?.status==='success') assert.equal(read.value.content,fileText)
+  assert.equal((await second.Read.execute({path})).result?.status,'error')
+})

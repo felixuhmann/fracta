@@ -5,6 +5,7 @@ import {readFile,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {pipeline} from 'node:stream/promises'
+import agent from '../agent/bot/agent.ts'
 import {styleHash} from './delivery.ts'
 import {once} from 'node:events'
 import {execFileSync} from 'node:child_process'
@@ -21,6 +22,8 @@ export async function host(live=false,port=3000,stateRoot=join(homedir(),'.fract
   await mkdir(stateRoot,{recursive:true,mode:0o700})
   const project=await loadProject('./agent',{strict:true})
   const info=project.info
+  if(agent.local?.sandbox!==true||agent.tools?.join(',')!=='read,edit,ls'||agent.local.workspaceDir)
+    throw Error('Expected isolated session file tools')
   if([info.connections,info.skills,info.subagents,info.tools,info.hooks,info.extensions].some(list=>list.length))
     throw Error('Unexpected agent capabilities')
   if(live) {
@@ -31,6 +34,11 @@ export async function host(live=false,port=3000,stateRoot=join(homedir(),'.fract
   const sdk=await serve(project,{authToken:token,host:'127.0.0.1',port:0,stateRoot,mode:'single',
     docs:false,playground:false,reminders:false,schedules:false})
   const privateHeaders={authorization:'Bearer '+token,'x-fracta-mode':live?'live':'fixture'}
+  const listing=await fetch(sdk.url+'/v1/tools',{headers:privateHeaders})
+  if(!listing.ok || (await listing.json()).tools?.length!==0) {
+    await sdk.close()
+    throw Error('Unexpected server or advertised MCP tools')
+  }
   const boot=await fetch(sdk.url+'/v1/channels/fracta/initialize',{headers:{...privateHeaders,'x-fracta-owner':secret()}})
   if(!boot.ok) {
     await sdk.close()

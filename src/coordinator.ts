@@ -3,8 +3,8 @@ import {z} from 'zod'
 import {reply,type Driver,type Files,type Outcome,type Session,type TurnEvent} from './contracts.ts'
 import {assemble,verify,view} from './delivery.ts'
 import {createBody,resumeBody,limits,inputFiles} from './mission.ts'
-import {binding,children,counts,digest,lineage,log,newRun,snapshot,type Attempt,type Node,type Run} from './state.ts'
-import {approve,checkProposal,correct,pause,ready,reopen,schedule} from './planning.ts'
+import {binding,children,counts,descendants,digest,lineage,log,newRun,snapshot,type Attempt,type Node,type Run} from './state.ts'
+import {approve,checkProposal,correct,pause,ready,reopen,revoke,schedule} from './planning.ts'
 
 export interface Storage {
   load():Promise<Run[]>
@@ -34,7 +34,7 @@ export class Coordinator {
     return run
   }
   get(owner:string,id:string) {
-    return structuredClone(snapshot(this.owned(owner,id),this.attempts().filter(a=>a.phase==='queued')))
+    return structuredClone(snapshot(this.owned(owner,id),this.attempts().filter(a=>a.phase==='queued').sort((a,b)=>a.order-b.order)))
   }
   download(owner:string,id:string,key:string) {
     const run=this.owned(owner,id)
@@ -49,7 +49,7 @@ export class Coordinator {
   async restore() {
     for(const run of await this.store.load()) {
       this.runs.set(run.id,run)
-      this.order=Math.max(this.order,...Object.values(run.nodes).map(n=>n.order))
+      this.order=Math.max(this.order,...Object.values(run.nodes).map(n=>n.order),...run.attempts.map(a=>a.order??0))
     }
     const attached:Array<[Run,Attempt,Session]>=[]
     for(const run of this.runs.values()) {
@@ -176,7 +176,7 @@ export class Coordinator {
       const {files,bindings,missing}=binding(run,n)
       const role=n.role!
       const title=[run.id,n.task.id,n.revision,role,run.attempts.length+1].join('.')
-      const a:Attempt={phase:'opening',deadline:Date.now()+this.timeout,index:-1,bindings,
+      const a:Attempt={order:this.next(),phase:'opening',deadline:Date.now()+this.timeout,index:-1,bindings,
         job:{title,role,task:n.task,revision:n.revision,missing,files:role==='worker'?files:{},
           feedback:n.feedback,evidence:n.evidence,maxBytes:run.limits.maxBytes,
           children:role==='reviewer'||role==='planner'?n.proposal:undefined}}
@@ -222,6 +222,11 @@ export class Coordinator {
     this.sessions.set(a,session)
     await this.write(()=>{
       a.sessionId=session.id
+      if(!a.revoked && a.deadline<=Date.now()) {
+        a.revoked=true
+        run.nodes[a.job.task.id].status='paused'
+        pause(run,a.job.task.id+' '+a.phase+' timed out. Resume explicitly.')
+      }
       if(a.phase==='opening'||a.phase==='uncertain') a.phase='queued'
       if(!a.revoked) run.nodes[a.job.task.id].status=a.phase==='running'?'running':'queued'
       log(run,a.job.task.id+' · '+a.job.role+' admitted')
@@ -308,6 +313,13 @@ export class Coordinator {
           pause(run,n.task.id+' needs a split at the depth limit')
           return
         }
+        if(!split) {
+          for(const old of descendants(run,n)) {
+            revoke(run,old,'Branch now fits one session')
+            delete run.nodes[old.task.id]
+          }
+          n.proposal=undefined
+        }
         schedule(n,split?'planner':'worker',this.next())
         return
       }
@@ -336,6 +348,13 @@ export class Coordinator {
         const review=reply(role,outcome.text)
         if(!review.approved) correct(run,n,'planner',review.evidence,this.next())
         else {
+          try {
+            const problem=checkProposal(run,n)
+            if(problem) {n.status='paused';pause(run,problem);return}
+          } catch(error) {
+            correct(run,n,'planner',(error as Error).message,this.next())
+            return
+          }
           log(run,n.task.id+' review. '+review.evidence)
           approve(run,n,this.next)
           await this.assembleReady(run,n)

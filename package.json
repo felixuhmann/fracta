@@ -11,13 +11,16 @@
     "test": "tsx --test test/*.test.ts",
     "check": "tsc --noEmit",
     "browser": "tsx scripts/browser.ts",
-    "validate": "agent-sdk validate --dir agent && agent-sdk info --dir agent --json"
+    "validate": "agent-sdk validate --dir agent && agent-sdk info --dir agent --json",
+    "smoke:live": "tsx scripts/live.ts",
+    "evals": "agent-sdk eval --dir agent --state-root \"$HOME/.fracta/evals\""
   },
   "dependencies": {
     "@grok/agent-sdk": "0.8.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cursor/sdk": "1.6.1",
     "@types/node": "22.20.8",
     "playwright": "1.66.1",
     "prettier": "3.10.3",
