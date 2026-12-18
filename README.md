@@ -111,6 +111,19 @@ After SDK sign-in, stop the live server before running `npm run smoke:live`. Thi
 
 [Architecture and HTTP routes](ARCHITECTURE.md) · [Meeting and Grok SDK review](docs/plan-review.md)
 
+## Host Fracta on a server
+
+The default server only listens on `127.0.0.1` and accepts requests for that address. To run it behind a reverse proxy with HTTPS, build the `Dockerfile` and set these variables:
+
+| Variable | Example | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgresql://fracta:…@db:5432/fracta` | PostgreSQL connection. Migrations run at startup. |
+| `PUBLIC_ORIGIN` | `https://fracta.example.com` | The address browsers use. Requests must carry this host and origin, and sign-in cookies become `Secure`. |
+| `HOST` | `0.0.0.0` | Listen address. The image sets it, so the proxy can reach port 3000. |
+| `CLIENT_IP_HEADER` | `cf-connecting-ip` | Optional. A header your proxy sets with the visitor's IP, so sign-in rate limits apply per visitor. Only set it if clients cannot reach the server without that proxy, since they could otherwise forge it. |
+
+Mount a volume at `/home/node/.fracta`. It holds run state and the key that signs sessions, so sign-ins and runs survive a redeploy. Anyone who can reach the site can create an account, and each account connects its own xAI key. The optional SDK mode needs `npx agent-sdk login`, which the image does not provide.
+
 ## Developing with Codex
 
 Run `sh scripts/setup-pstack.sh` once per checkout to install [pstack](https://github.com/backnotprop/pstack) locally. The [project settings](.agents/pstack-models.md) use the active model with high reasoning and Claude Opus 5.5 for Arena cross-vendor judging.

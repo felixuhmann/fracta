@@ -51,6 +51,7 @@
     "ky": "^2.3.0",
     "lucide-react": "^1.94.0",
     "pg": "^8.23.1",
+    "prisma": "^7.10.1",
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -58,6 +59,7 @@
     "react-markdown": "^10.1.0",
     "react-router": "^8.5.5",
     "tailwind-merge": "^3.7.3",
+    "tsx": "4.23.16",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -76,9 +78,7 @@
     "oxlint-tsgolint": "^7.1.2000",
     "playwright": "1.66.1",
     "prettier": "3.10.3",
-    "prisma": "^7.10.1",
     "tailwindcss": "^4.3.5",
-    "tsx": "4.23.16",
     "typescript": "7.1.2",
     "vite": "^8.4.4"
   },

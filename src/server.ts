@@ -26,6 +26,26 @@ function secret() {
   return randomBytes(32).toString('hex')
 }
 
+// Behind a reverse proxy, PUBLIC_ORIGIN is the address browsers use, e.g. https://fracta.example.com.
+// Requests must then carry that host and origin. Without it, the server stays loopback-only.
+function publicOrigin() {
+  const value = process.env.PUBLIC_ORIGIN
+  if (!value) return undefined
+  const url = new URL(value)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw Error('PUBLIC_ORIGIN must be an http(s) URL')
+  return url.origin
+}
+
+// CLIENT_IP_HEADER names a header set by a trusted proxy (e.g. cf-connecting-ip) so that
+// sign-in rate limits apply per visitor instead of per proxy. Unset, the socket address is used.
+function clientIp(incoming: HttpBindings['incoming']) {
+  const name = process.env.CLIENT_IP_HEADER?.toLowerCase()
+  const value = name ? incoming.headers[name] : undefined
+  const first = (Array.isArray(value) ? value[0] : value)?.split(',')[0]?.trim()
+  return first || incoming.socket.remoteAddress!
+}
+
 export async function host(
   live = false,
   port = 3000,
@@ -113,7 +133,7 @@ export async function host(
   app.onError((_error, c) => c.json({ error: 'Channel unavailable' }, 502))
   app.use('*', async (c, next) => {
     const { method, headers, url } = c.env.incoming
-    if ('http://' + headers.host !== origin || (headers.origin && headers.origin !== origin))
+    if (headers.host !== new URL(origin).host || (headers.origin && headers.origin !== origin))
       return c.json({ error: 'Invalid origin' }, 403)
     if (method === 'HEAD' || (url !== c.req.path && !url?.startsWith('/?'))) return c.notFound()
     const nonce = secret()
@@ -139,7 +159,7 @@ export async function host(
     return c.body(data)
   })
   app.use('/api/auth/*', async (c, next) => {
-    c.req.raw.headers.set('x-real-ip', c.env.incoming.socket.remoteAddress!)
+    c.req.raw.headers.set('x-real-ip', clientIp(c.env.incoming))
     await next()
   })
   app.use(
@@ -225,14 +245,19 @@ export async function host(
   app.get(run + '/artifacts/:key{[a-z0-9.-]+}', proxy)
   app.post(run + '/:action{cancel|resume}', proxy)
   const ui = createServer(getRequestListener(app.fetch, { overrideGlobalObjects: false }))
-  ui.listen(port, '127.0.0.1')
+  ui.listen(port, process.env.HOST || '127.0.0.1')
   await once(ui, 'listening')
   const address = ui.address()
   if (!address || typeof address === 'string') throw Error('Missing UI address')
-  origin = 'http://127.0.0.1:' + address.port
+  origin = publicOrigin() ?? 'http://127.0.0.1:' + address.port
   const auth = createAuth()
   return {
     origin,
+    listen:
+      'http://' +
+      (address.family === 'IPv6' ? '[' + address.address + ']' : address.address) +
+      ':' +
+      address.port,
     close: async () => {
       ui.close()
       ui.closeAllConnections()
@@ -245,6 +270,7 @@ export async function host(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const app = await host(process.argv.includes('--live'), Number(process.env.PORT ?? 3000))
   console.log('Fracta ' + app.origin)
+  if (app.listen !== app.origin) console.log('Listening ' + app.listen)
   for (const signal of ['SIGINT', 'SIGTERM'])
     process.once(signal, async () => {
       await app.close()
