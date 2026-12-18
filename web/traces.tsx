@@ -93,7 +93,7 @@ export function ExportTrace({ current, recording }: { current: Snapshot; recordi
       <Button
         variant="ghost"
         size="sm"
-        className="ml-auto"
+        className="ml-auto transition-colors"
         disabled={busy}
         onClick={download}
         title="Includes your goal, task details and public transcript. Excludes file contents."
