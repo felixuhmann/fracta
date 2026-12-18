@@ -54,6 +54,7 @@ export class Coordinator {
     private voice?: Voice
   ) {}
   private dialing = new Set<string>()
+  private statusWait = new Map<string, Promise<string>>()
 
   private attempts() {
     return [...this.runs.values()].flatMap((run) => run.attempts.filter((a) => a.phase !== 'finished'))
@@ -64,14 +65,14 @@ export class Coordinator {
     return run
   }
   get(owner: string, id: string) {
-    return structuredClone(
-      snapshot(
-        this.owned(owner, id),
-        this.attempts()
-          .filter((a) => a.phase === 'queued')
-          .sort((a, b) => a.order - b.order)
-      )
+    const body: ReturnType<typeof snapshot> & { hearing?: boolean } = snapshot(
+      this.owned(owner, id),
+      this.attempts()
+        .filter((a) => a.phase === 'queued')
+        .sort((a, b) => a.order - b.order)
     )
+    if (this.voice?.configured) body.hearing = true
+    return structuredClone(body)
   }
   download(owner: string, id: string, key: string) {
     const run = this.owned(owner, id)
@@ -275,10 +276,14 @@ export class Coordinator {
   }
   private async dial(run: Run) {
     try {
-      const spoken = await this.voice!.discuss(run, (callId) => {
+      const spoken = await this.voice!.discuss(run, (callId, joinUrl) => {
         void this.write(() => {
           const current = this.runs.get(run.id)
-          if (current?.consultation) current.consultation.callId = callId
+          if (!current?.consultation) return
+          current.consultation.callId = callId
+          if (!joinUrl || current.consultation.joinUrl === joinUrl) return
+          current.consultation.joinUrl = joinUrl
+          log(current, 'Join the room: ' + joinUrl)
         })
       })
       await this.write(() => this.finishCall(run.id, spoken))
@@ -350,6 +355,51 @@ export class Coordinator {
       schedule(n, n.role!, this.next())
     }
     log(run, 'Applying the decision from the call')
+  }
+  async talk(owner: string, id: string) {
+    const run = this.owned(owner, id)
+    if (!this.voice?.configured || !this.voice.report) throw new RequestError('Voice is not configured')
+    if (run.consultation?.pending) {
+      if (!run.consultation.joinUrl) throw new RequestError('The voice room is still opening', 409)
+      return { url: run.consultation.joinUrl }
+    }
+    if (run.status !== 'running') throw new RequestError('This run is finished')
+    if (run.statusRoom) return { url: run.statusRoom }
+    let pending = this.statusWait.get(run.id)
+    if (!pending) {
+      pending = new Promise<string>((resolve, reject) => {
+        let opened = false
+        this.track(
+          this.voice!.report!(run, (url) => {
+            opened = true
+            resolve(url)
+            void this.write(() => {
+              const current = this.runs.get(run.id)
+              if (!current || current.status !== 'running') return
+              current.statusRoom = url
+              log(current, 'Status room: ' + url)
+            })
+          })
+            .then((spoken) =>
+              this.write(() => {
+                this.statusWait.delete(run.id)
+                const current = this.runs.get(run.id)
+                if (!current) return
+                current.statusRoom = undefined
+                if (spoken) log(current, 'You said: ' + spoken)
+              })
+            )
+            .catch((error: unknown) => {
+              this.statusWait.delete(run.id)
+              const message = error instanceof Error ? error.message : 'Voice failed'
+              if (!opened) reject(new RequestError(message))
+              else console.error('Status call failed', message)
+            })
+        )
+      })
+      this.statusWait.set(run.id, pending)
+    }
+    return { url: await pending }
   }
   private syncStatus() {
     if (!this.voice?.configured) return

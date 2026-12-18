@@ -4,6 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { OpenRoom } from '../src/livekit.ts'
 import { callerWords, loadEnv, Mazed, statusBrief, suggest } from '../src/mazed.ts'
 import { newRun } from '../src/state.ts'
 
@@ -37,118 +38,72 @@ test('loadEnv fills missing names and leaves existing ones', async () => {
   else process.env.MAZED_API_KEY = previous
 })
 
-test('an incident call uses Mazed MCP and keeps only the caller’s words', async () => {
-  const seen: string[] = []
+test('an incident opens a Percept session and keeps only the caller’s words', async () => {
+  let handlers: Parameters<OpenRoom>[0]['handlers'] | undefined
+  const openRoom: OpenRoom = async (args) => {
+    handlers = args.handlers
+    return {
+      localIdentity: 'fracta',
+      async sendControl(to, message) {
+        const msg = message as { type?: string; mode?: string; instructions?: string }
+        if (msg.type === 'generate_reply' || msg.type === 'close') return
+        assert.equal(msg.type, 'config')
+        assert.equal(msg.mode, 'standalone')
+        assert.match(String(msg.instructions), /Open problem: Correction limit/)
+        handlers?.onEvent(to, { type: 'ready' })
+        handlers?.onJoin('owner')
+        handlers?.onEvent(to, { type: 'user_transcript', text: 'partial', final: false })
+        handlers?.onEvent(to, { type: 'user_transcript', text: 'Use seconds', final: true })
+        handlers?.onEvent(to, { type: 'closed' })
+      },
+      async close() {}
+    }
+  }
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input)
-    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
-    seen.push((init?.method ?? 'GET') + ' ' + url)
-    assert.equal((init?.headers as Record<string, string>).authorization, 'Bearer mz_test')
-    const json = (value: unknown, status = 200) =>
-      new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
-    if (url.endsWith('/spec') && init?.method === 'GET')
-      return json({
-        revision: 3,
-        spec: { blocks: { front: { kind: 'conversation.agent', instructions: 'old', next: 'bye' } } }
-      })
-    if (url.endsWith('/spec') && init?.method === 'PUT') {
-      const spec = body.spec as { blocks: { front: { instructions: string } } }
-      assert.match(spec.blocks.front.instructions, /Open problem: Correction limit/)
-      assert.match(spec.blocks.front.instructions, /status report/)
-      return json({ revision: 4 })
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {}
+    assert.equal(url, 'https://percept.mazed.ai/v1/sessions')
+    assert.equal(init?.method, 'POST')
+    assert.equal((init?.headers as Record<string, string>).authorization, 'Bearer mzd_test')
+    assert.equal(body.mode, 'standalone')
+    assert.equal(body.worker_identity, 'fracta')
+    assert.equal(body.livekit_url, 'wss://fracta.livekit.cloud')
+    const claims = JSON.parse(Buffer.from(body.token.split('.')[1], 'base64url').toString()) as {
+      sub: string
+      kind: string
+      attributes: Record<string, string>
+      video: { room: string; roomJoin: boolean; canPublishData: boolean }
     }
-    if (url.endsWith('/deploy')) return json({ id: 'dep_1' }, 201)
-    if (url.endsWith('/mcp')) {
-      const method = body.method
-      if (method === 'initialize')
-        return json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18' } })
-      if (method === 'notifications/initialized') return new Response(null, { status: 202 })
-      if (method === 'tools/list')
-        return json({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            tools: [
-              {
-                name: 'create_call',
-                description: 'Place an outbound call',
-                inputSchema: { properties: { agent_id: {}, to: {} } }
-              },
-              {
-                name: 'get_call',
-                description: 'Retrieve a call',
-                inputSchema: { properties: { call_id: {} } }
-              },
-              {
-                name: 'get_session',
-                description: 'Retrieve a session',
-                inputSchema: { properties: { session_id: {} } }
-              }
-            ]
-          }
-        })
-      const params = body.params as { name: string; arguments: { to?: string; call_id?: string } }
-      if (params.name === 'create_call') {
-        assert.equal(params.arguments.to, '+4312345678')
-        return json({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({ id: 'call_3n8v1c5z7q2b', status: 'pending', session_id: null })
-              }
-            ]
-          }
-        })
-      }
-      if (params.name === 'get_call')
-        return json({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  id: 'call_3n8v1c5z7q2b',
-                  status: 'completed',
-                  session_id: 'ses_w4t9y2h6r0pl'
-                })
-              }
-            ]
-          }
-        })
-      if (params.name === 'get_session')
-        return json({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  transcript: [
-                    { role: 'agent', text: 'I suggest seconds' },
-                    { role: 'end_user', text: 'Use seconds' }
-                  ]
-                })
-              }
-            ]
-          }
-        })
-    }
-    throw Error('unexpected ' + url)
+    assert.equal(claims.kind, 'agent')
+    assert.equal(claims.attributes['lk.publish_on_behalf'], 'fracta')
+    assert.equal(claims.video.roomJoin, true)
+    assert.equal(claims.video.canPublishData, true)
+    assert.match(claims.video.room, /^fracta-/)
+    assert.match(claims.sub, /^percept-1-/)
+    handlers?.onJoin(claims.sub)
+    return new Response(JSON.stringify({ session_id: 'ps_123', model: 'percept-1' }), {
+      status: 201,
+      headers: { 'content-type': 'application/json' }
+    })
   }
   const mazed = new Mazed(
     {
-      MAZED_API_KEY: 'mz_test',
-      MAZED_AGENT_ID: 'prj_k2m9xpq7wla3',
-      MAZED_PHONE: '+4312345678'
+      MAZED_API_KEY: 'mzd_test',
+      LIVEKIT_URL: 'wss://fracta.livekit.cloud',
+      LIVEKIT_API_KEY: 'APItest',
+      LIVEKIT_API_SECRET: 'secret'
     },
-    fetchImpl,
-    async () => {}
+    { fetch: fetchImpl, openRoom }
+  )
+  assert.equal(new Mazed({ MAZED_API_KEY: 'mzd_test' }).configured, false)
+  assert.equal(
+    new Mazed({
+      MAZED_API_KEY: 'mzd_test',
+      LIVEKIT_URL: 'wss://localhost:7880',
+      LIVEKIT_API_KEY: 'APItest',
+      LIVEKIT_API_SECRET: 'secret'
+    }).configured,
+    false
   )
   const run = newRun('owner', { goal: 'Write a note' }, 1)
   run.status = 'paused'
@@ -159,7 +114,9 @@ test('an incident call uses Mazed MCP and keeps only the caller’s words', asyn
     pending: true
   }
   assert.match(statusBrief(run), /Suggested resolution/)
-  const spoken = await mazed.discuss(run, (id) => assert.equal(id, 'call_3n8v1c5z7q2b'))
+  const spoken = await mazed.discuss(run, (id, joinUrl) => {
+    assert.equal(id, 'ps_123')
+    assert.match(joinUrl ?? '', /^https:\/\/meet\.livekit\.io\/custom\?/)
+  })
   assert.equal(spoken, 'Use seconds')
-  assert.ok(seen.some((line) => line.includes('https://mcp.mazed.ai/mcp')))
 })

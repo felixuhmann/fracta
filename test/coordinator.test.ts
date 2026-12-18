@@ -36,6 +36,7 @@ function setup(
     configured: boolean
     sync(run: Run): Promise<void>
     discuss(run: Run, onCall: (callId: string) => void): Promise<string | null>
+    report?(run: Run, onReady: (joinUrl: string) => void): Promise<string | null>
   }
 ) {
   const jobs: Job[] = []
@@ -486,6 +487,40 @@ test('an interrupted xAI turn counts once and waits for explicit resume after a 
   assert.match(paused.reason!, /may have been billed/)
   await restored.resume(owner, id, { revision: paused.revision, resolution: 'Retry' })
   assert.equal((await until(restored, id, 'completed')).starts, 4)
+})
+test('a status room can open while a run is underway', async () => {
+  let finish: (value: string | null) => void = () => {}
+  const voice = {
+    configured: true,
+    async sync() {},
+    async discuss() {
+      return null
+    },
+    report(_run: Run, onReady: (joinUrl: string) => void) {
+      onReady('https://meet.livekit.io/custom?room=status')
+      return new Promise<string | null>((done) => {
+        finish = done
+      })
+    }
+  }
+  const { c } = setup(simulate, 2000, voice)
+  const { id } = await c.create(owner, maximum)
+  const opened = await c.talk(owner, id)
+  assert.equal(opened.url, 'https://meet.livekit.io/custom?room=status')
+  for (let i = 0; i < 40 && !c.get(owner, id).statusRoom; i++) await sleep(5)
+  const live = c.get(owner, id)
+  assert.equal(live.status, 'running')
+  assert.equal(live.hearing, true)
+  assert.equal(live.statusRoom, opened.url)
+  finish('What is the status?')
+  for (let i = 0; i < 40; i++) {
+    if (c.get(owner, id).events.some((event) => event.message.includes('What is the status?'))) break
+    await sleep(5)
+  }
+  const after = c.get(owner, id)
+  assert.equal(after.status, 'running')
+  assert.match(after.events.map((event) => event.message).join('\n'), /What is the status\?/)
+  await c.cancel(owner, id)
 })
 test('a stalled run calls and waits for the spoken decision before continuing', async () => {
   let resolve: (value: string | null) => void = () => {}

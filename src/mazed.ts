@@ -1,9 +1,17 @@
+import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { setTimeout as sleep } from 'node:timers/promises'
 import type { Run } from './state.ts'
+import {
+  accessToken,
+  meetUrl,
+  openLiveKitRoom,
+  ownerIdentity,
+  workerIdentity,
+  type JoinedRoom,
+  type OpenRoom
+} from './livekit.ts'
 
-const mcpDefault = 'https://mcp.mazed.ai/mcp'
-const apiDefault = 'https://api.mazed.ai/v1'
+const perceptDefault = 'https://percept.mazed.ai'
 
 export async function loadEnv(file = '.env') {
   const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -75,26 +83,47 @@ export function statusBrief(run: Run) {
     .slice(0, 8000)
 }
 
-type Config = { key: string; agentId: string; phone: string; mcp: string; api: string }
-type Tool = {
-  name: string
-  description?: string
-  inputSchema?: { properties?: Record<string, unknown> }
+type Config = {
+  key: string
+  url: string
+  apiKey: string
+  secret: string
+  base: string
+  agent: string
 }
-type Call = { id: string; status: string; session_id: string | null }
-type SessionDetail = { transcript?: { role: string; text: string }[] }
 
-function configFrom(env: NodeJS.ProcessEnv): Config | null {
+function configFrom(env: NodeJS.ProcessEnv): { config: Config | null; warning: string | null } {
   const key = env.MAZED_API_KEY?.trim() ?? ''
-  const agentId = env.MAZED_AGENT_ID?.trim() ?? ''
-  const phone = env.MAZED_PHONE?.trim() ?? ''
-  if (!key || !/^prj_[0-9a-z]{12}$/.test(agentId) || !/^\+[1-9]\d{7,14}$/.test(phone)) return null
+  const url = env.LIVEKIT_URL?.trim() ?? ''
+  const apiKey = env.LIVEKIT_API_KEY?.trim() ?? ''
+  const secret = env.LIVEKIT_API_SECRET?.trim() ?? ''
+  if (!key && !url && !apiKey && !secret) return { config: null, warning: null }
+  if (!key || !url || !apiKey || !secret)
+    return {
+      config: null,
+      warning: 'Percept needs MAZED_API_KEY, LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in .env'
+    }
+  let host = ''
+  try {
+    host = new URL(url).hostname
+  } catch {
+    return { config: null, warning: 'LIVEKIT_URL must be a wss:// WebSocket URL' }
+  }
+  if (!url.startsWith('wss://') || host === 'localhost' || host === '127.0.0.1' || host === '::1')
+    return {
+      config: null,
+      warning: 'LIVEKIT_URL must be the public project URL, wss://<project>.livekit.cloud'
+    }
   return {
-    key,
-    agentId,
-    phone,
-    mcp: env.MAZED_MCP_URL?.trim() || mcpDefault,
-    api: env.MAZED_API_URL?.trim() || apiDefault
+    config: {
+      key,
+      url,
+      apiKey,
+      secret,
+      base: (env.MAZED_API_URL?.trim() || perceptDefault).replace(/\/$/, ''),
+      agent: env.MAZED_AGENT?.trim() || ''
+    },
+    warning: null
   }
 }
 
@@ -110,310 +139,229 @@ export class MazedError extends Error {
 export interface Voice {
   readonly configured: boolean
   sync(run: Run): Promise<void>
-  discuss(run: Run, onCall: (callId: string) => void): Promise<string | null>
+  discuss(run: Run, onCall: (callId: string, joinUrl?: string) => void): Promise<string | null>
+  report?(run: Run, onReady: (joinUrl: string) => void): Promise<string | null>
+}
+
+function gate() {
+  let resolve: () => void = () => {}
+  let settled = false
+  const promise = new Promise<void>((done) => {
+    resolve = () => {
+      if (settled) return
+      settled = true
+      done()
+    }
+  })
+  return {
+    promise,
+    resolve,
+    get settled() {
+      return settled
+    }
+  }
+}
+
+function roomName(id: string) {
+  const clean = id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80)
+  return 'fracta-' + (clean || 'run')
 }
 
 export class Mazed implements Voice {
   private config: Config | null
-  private chain = Promise.resolve()
-  private sessionId = ''
-  private rpcId = 0
-  private tools: Tool[] | null = null
-  private deployed = ''
-  private timer: NodeJS.Timeout | undefined
-  private queued: Run | undefined
+  private decisionChain = Promise.resolve()
+  private statusChain = Promise.resolve()
   constructor(
     env: NodeJS.ProcessEnv,
-    private fetchImpl: typeof fetch = fetch,
-    private wait: (ms: number) => Promise<void> = sleep
+    private options: { fetch?: typeof fetch; openRoom?: OpenRoom; quietMs?: number } = {}
   ) {
-    this.config = configFrom(env)
-    if (!this.config && env.MAZED_API_KEY?.trim())
-      console.error('Mazed needs MAZED_API_KEY, MAZED_AGENT_ID (prj_…) and MAZED_PHONE (+E.164) in .env')
+    const parsed = configFrom(env)
+    this.config = parsed.config
+    if (parsed.warning) console.error(parsed.warning)
   }
   get configured() {
     return this.config !== null
   }
-  sync(run: Run) {
-    if (!this.config) return Promise.resolve()
-    this.queued = run
-    if (this.timer) return Promise.resolve()
-    this.timer = setTimeout(() => {
-      this.timer = undefined
-      const next = this.queued
-      this.queued = undefined
-      if (!next) return
-      void this.enqueue(() => this.publish(statusBrief(next))).catch((error: Error) =>
-        console.error('Mazed status sync failed', error.message)
-      )
-    }, 1500)
-    this.timer.unref()
+  sync(_run: Run) {
     return Promise.resolve()
   }
-  discuss(run: Run, onCall: (callId: string) => void) {
-    return this.enqueue(async () => {
-      await this.publish(statusBrief(run))
-      let callId = run.consultation?.callId
-      if (!callId) {
-        callId = (await this.placeCall()).id
-        onCall(callId)
-      }
-      return this.waitForCaller(callId)
-    })
+  discuss(run: Run, onCall: (callId: string, joinUrl?: string) => void) {
+    return this.enqueue('decisionChain', () => this.consult(run, onCall, roomName(run.id)))
   }
-  private enqueue<T>(work: () => Promise<T>) {
-    const job = this.chain.then(work)
-    this.chain = job.then(
+  report(run: Run, onReady: (joinUrl: string) => void) {
+    return this.enqueue('statusChain', () =>
+      this.consult(
+        run,
+        (_id, url) => {
+          if (url) onReady(url)
+        },
+        roomName(run.id) + '-status'
+      )
+    )
+  }
+  private enqueue<T>(chain: 'decisionChain' | 'statusChain', task: () => Promise<T>) {
+    const run = this[chain].then(task, task)
+    this[chain] = run.then(
       () => undefined,
       () => undefined
     )
-    return job
+    return run
   }
-  private async publish(text: string) {
+  private async consult(run: Run, onCall: (callId: string, joinUrl?: string) => void, name: string) {
     const config = this.config
-    if (!config || text === this.deployed) return
-    const put = async () => {
-      const current = await this.api<{ revision: number; spec: Record<string, unknown> }>(
-        'GET',
-        '/agents/' + config.agentId + '/spec'
+    if (!config) throw new MazedError('Percept is not configured', 503)
+    const perceptId = 'percept-1-' + randomBytes(4).toString('hex')
+    const present = new Set<string>()
+    const joinedGate = gate()
+    const readyGate = gate()
+    const lines: { role: string; text: string }[] = []
+    let quiet: NodeJS.Timeout | undefined
+    let finish: (value: string | null) => void = () => {}
+    let finished = false
+    const speech = new Promise<string | null>((resolve) => {
+      finish = (value) => {
+        if (finished) return
+        finished = true
+        if (quiet) clearTimeout(quiet)
+        resolve(value)
+      }
+    })
+    const words = () => callerWords(lines)
+    let room: JoinedRoom | undefined
+    let greeted = false
+    const greet = () => {
+      if (greeted || !readyGate.settled) return
+      greeted = true
+      void room
+        ?.sendControl(perceptId, {
+          type: 'generate_reply',
+          request_id: 'reply_' + randomBytes(4).toString('hex')
+        })
+        .catch((error: Error) => console.error('Percept greeting failed', error.message))
+    }
+    try {
+      const workerToken = await accessToken({
+        apiKey: config.apiKey,
+        apiSecret: config.secret,
+        identity: workerIdentity,
+        room: name,
+        name: 'Fracta'
+      })
+      room = await (this.options.openRoom ?? openLiveKitRoom)({
+        url: config.url,
+        token: workerToken,
+        handlers: {
+          onJoin: (identity) => {
+            present.add(identity)
+            if (identity === perceptId) joinedGate.resolve()
+            if (identity === ownerIdentity) greet()
+          },
+          onLeave: (identity) => {
+            present.delete(identity)
+            if (identity === perceptId || identity === ownerIdentity) finish(words())
+          },
+          onEvent: (identity, event) => {
+            if (
+              (identity === perceptId || identity === ownerIdentity) &&
+              event.type === 'user_transcript' &&
+              event.final === true &&
+              typeof event.text === 'string' &&
+              event.text.trim() &&
+              lines.at(-1)?.text !== event.text.trim()
+            ) {
+              lines.push({ role: 'end_user', text: event.text.trim() })
+              if (quiet) clearTimeout(quiet)
+              quiet = setTimeout(() => finish(words()), this.options.quietMs ?? 8000)
+            }
+            if (identity !== perceptId) return
+            if (event.type === 'ready') readyGate.resolve()
+            if (event.type === 'closed') finish(words())
+            if (event.type === 'user_speech_started' && quiet) {
+              clearTimeout(quiet)
+              quiet = undefined
+            }
+          }
+        }
+      })
+      const perceptToken = await accessToken({
+        apiKey: config.apiKey,
+        apiSecret: config.secret,
+        identity: perceptId,
+        room: name,
+        name: 'Percept-1',
+        kind: 'agent',
+        attributes: { 'lk.publish_on_behalf': room.localIdentity }
+      })
+      const ownerToken = await accessToken({
+        apiKey: config.apiKey,
+        apiSecret: config.secret,
+        identity: ownerIdentity,
+        room: name,
+        name: 'Owner'
+      })
+      const sessionId = await this.startSession(config, perceptToken, room.localIdentity)
+      onCall(sessionId, meetUrl(config.url, ownerToken))
+      await this.within(joinedGate.promise, 30_000, 'Percept-1 did not join the room in time')
+      await room.sendControl(perceptId, {
+        type: 'config',
+        mode: 'standalone',
+        voice: 'derek',
+        instructions: statusBrief(run),
+        tools: [],
+        chat: [],
+        greet: false,
+        participant_identity: ownerIdentity,
+        keyterms: ['Fracta']
+      })
+      await this.within(readyGate.promise, 30_000, 'Percept-1 did not get ready in time')
+      if (present.has(ownerIdentity)) greet()
+      return await speech
+    } finally {
+      if (quiet) clearTimeout(quiet)
+      if (room) {
+        await room.sendControl(perceptId, { type: 'close' }).catch(() => undefined)
+        await room.close().catch(() => undefined)
+      }
+    }
+  }
+  private within(promise: Promise<void>, ms: number, message: string) {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new MazedError(message, 504)), ms)
+      promise.then(
+        () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        (error: unknown) => {
+          clearTimeout(timer)
+          reject(error)
+        }
       )
-      const spec = structuredClone(current.spec)
-      if (!paint(spec, text)) return current.revision
-      await this.api('PUT', '/agents/' + config.agentId + '/spec', { spec, revision: current.revision })
-      return current.revision
-    }
-    try {
-      await put()
-    } catch (error) {
-      if (!(error instanceof MazedError) || error.status !== 409) throw error
-      await put()
-    }
-    await this.api('POST', '/agents/' + config.agentId + '/deploy')
-    this.deployed = text
-  }
-  private async placeCall(): Promise<Call> {
-    const config = this.config!
-    const tool = (await this.toolList()).find(
-      (item) =>
-        /call/i.test(item.name + (item.description ?? '')) &&
-        /create|place|start|dial|outbound/i.test(item.name + (item.description ?? ''))
-    )
-    if (tool) {
-      const result = await this.callTool(tool, { agent_id: config.agentId, to: config.phone })
-      const id = callId(result)
-      if (id) return { id, status: 'pending', session_id: null }
-    }
-    return this.api<Call>('POST', '/calls', { agent_id: config.agentId, to: config.phone })
-  }
-  private async waitForCaller(callId: string) {
-    for (let attempt = 0; attempt < 150; attempt++) {
-      const call = await this.readCall(callId)
-      if (call.status === 'pending') {
-        await this.wait(2000)
-        continue
-      }
-      if (call.status !== 'completed' || !call.session_id) return null
-      const session = await this.readSession(call.session_id)
-      return callerWords(session.transcript)
-    }
-    return null
-  }
-  private async readCall(id: string): Promise<Call> {
-    const tool = (await this.toolList()).find((item) => {
-      const name = item.name + (item.description ?? '')
-      return /call/i.test(name) && /get|read|retrieve|fetch/i.test(name) && !/create|place|list/i.test(name)
     })
-    if (tool) {
-      const result = await this.callTool(tool, { call_id: id, id })
-      const found = asCall(result, id)
-      if (found) return found
-    }
-    return this.api<Call>('GET', '/calls/' + id)
   }
-  private async readSession(id: string): Promise<SessionDetail> {
-    const tool = (await this.toolList()).find((item) => {
-      const name = item.name + (item.description ?? '')
-      return /session/i.test(name) && /get|read|retrieve|fetch/i.test(name) && !/list|create|end/i.test(name)
-    })
-    if (tool) {
-      const result = await this.callTool(tool, { session_id: id, id })
-      const transcript = findTranscript(result)
-      if (transcript) return { transcript }
+  private async startSession(config: Config, token: string, worker: string) {
+    const body: Record<string, string> = {
+      livekit_url: config.url,
+      token,
+      worker_identity: worker,
+      mode: 'standalone'
     }
-    return this.api<SessionDetail>('GET', '/sessions/' + id)
-  }
-  private async toolList() {
-    if (this.tools) return this.tools
-    try {
-      await this.rpc('initialize', {
-        protocolVersion: '2025-06-18',
-        capabilities: {},
-        clientInfo: { name: 'fracta', version: '1' }
-      })
-      await this.rpc('notifications/initialized')
-      const listed = await this.rpc('tools/list')
-      this.tools = ((listed as { tools?: Tool[] } | null)?.tools ?? []) as Tool[]
-    } catch (error) {
-      this.tools = []
-      console.error('Mazed MCP unavailable', error instanceof Error ? error.message : 'Unknown')
-    }
-    return this.tools
-  }
-  private async callTool(tool: Tool, values: Record<string, string>) {
-    const keys = Object.keys(tool.inputSchema?.properties ?? {})
-    const args: Record<string, string> = {}
-    const source = keys.length ? keys : Object.keys(values)
-    for (const key of source) {
-      if (values[key]) args[key] = values[key]
-      else if (/agent/i.test(key)) args[key] = values.agent_id
-      else if (/session/i.test(key)) args[key] = values.session_id
-      else if (/call/i.test(key)) args[key] = values.call_id
-      else if (/to|phone|number/i.test(key)) args[key] = values.to
-    }
-    const result = await this.rpc('tools/call', { name: tool.name, arguments: args })
-    return unwrap(result)
-  }
-  private async rpc(method: string, params?: unknown) {
-    const config = this.config!
-    const notify = method.startsWith('notifications/')
-    const res = await this.fetchImpl(config.mcp, {
+    if (config.agent) body.agent = config.agent
+    const res = await (this.options.fetch ?? fetch)(config.base + '/v1/sessions', {
       method: 'POST',
-      headers: {
-        authorization: 'Bearer ' + config.key,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': '2025-06-18',
-        ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {})
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        ...(notify ? {} : { id: ++this.rpcId }),
-        method,
-        ...(params === undefined ? {} : { params })
-      })
+      headers: { authorization: 'Bearer ' + config.key, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000)
     })
-    const session = res.headers.get('mcp-session-id')
-    if (session) this.sessionId = session
-    if (notify && (res.status === 202 || res.status === 204)) return null
-    const body = (await readBody(res)) as { error?: { message?: string }; result?: unknown } | null
-    if (!res.ok || body?.error) throw new MazedError(body?.error?.message ?? 'Mazed MCP error', res.status)
-    return body && 'result' in body ? body.result : body
-  }
-  private async api<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const config = this.config!
-    const res = await this.fetchImpl(config.api + path, {
-      method,
-      headers: {
-        authorization: 'Bearer ' + config.key,
-        accept: 'application/json',
-        ...(body ? { 'content-type': 'application/json' } : {})
-      },
-      body: body ? JSON.stringify(body) : undefined
-    })
-    if (!res.ok) throw await errorFrom(res)
-    if (res.status === 204) return undefined as T
     const text = await res.text()
-    return (text ? JSON.parse(text) : undefined) as T
-  }
-}
-
-function paint(spec: Record<string, unknown>, text: string) {
-  let found = false
-  let changed = false
-  const visit = (value: unknown) => {
-    if (!value || typeof value !== 'object') return
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item)
-      return
+    let payload: { session_id?: string; message?: string; error?: string } = {}
+    try {
+      payload = text ? (JSON.parse(text) as typeof payload) : {}
+    } catch {
+      payload = {}
     }
-    const block = value as Record<string, unknown>
-    if (block.kind === 'conversation.agent') {
-      found = true
-      if (block.instructions !== text) {
-        block.instructions = text
-        changed = true
-      }
-    }
-    for (const child of Object.values(block)) visit(child)
-  }
-  visit(spec.blocks)
-  visit(spec.groups)
-  if (!found) throw new MazedError('The Mazed agent needs a conversation block', 422)
-  return changed
-}
-
-async function readBody(res: Response) {
-  const raw = await res.text()
-  if (!raw) return null
-  if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
-    const data = raw
-      .split('\n')
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .filter((line) => line && line !== '[DONE]')
-    const last = data.at(-1)
-    return last ? (JSON.parse(last) as unknown) : null
-  }
-  return JSON.parse(raw) as unknown
-}
-
-async function errorFrom(res: Response) {
-  const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null
-  return new MazedError(body?.error?.message ?? 'Mazed request failed', res.status)
-}
-
-function unwrap(result: unknown) {
-  if (!result || typeof result !== 'object') return result
-  const content = (result as { content?: { type?: string; text?: string }[] }).content
-  const text = content?.find((item) => item.type === 'text')?.text
-  if (!text) return result
-  try {
-    return JSON.parse(text) as unknown
-  } catch {
-    return result
-  }
-}
-
-function callId(value: unknown): string | undefined {
-  const found = walk(value, (item) =>
-    typeof item === 'string' && /^call_[0-9a-z]{12}$/.test(item) ? item : undefined
-  )
-  return found
-}
-
-function asCall(value: unknown, id: string): Call | undefined {
-  const status = walk(value, (item) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return
-    const record = item as Record<string, unknown>
-    if (record.id === id && typeof record.status === 'string')
-      return {
-        id,
-        status: record.status,
-        session_id: typeof record.session_id === 'string' ? record.session_id : null
-      }
-  })
-  return status
-}
-
-function findTranscript(value: unknown) {
-  return walk(value, (item) => {
-    if (!Array.isArray(item) || !item.length) return
-    if (item.every((line) => line && typeof line === 'object' && 'role' in line && 'text' in line))
-      return item as { role: string; text: string }[]
-  })
-}
-
-function walk<T>(
-  value: unknown,
-  pick: (item: unknown) => T | undefined,
-  seen = new Set<unknown>()
-): T | undefined {
-  const found = pick(value)
-  if (found !== undefined) return found
-  if (!value || typeof value !== 'object' || seen.has(value)) return
-  seen.add(value)
-  for (const child of Object.values(value)) {
-    const nested = walk(child, pick, seen)
-    if (nested !== undefined) return nested
+    if (!res.ok || !payload.session_id)
+      throw new MazedError(payload.message || payload.error || 'could not start Percept-1', res.status)
+    return payload.session_id
   }
 }

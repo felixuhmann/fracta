@@ -155,6 +155,10 @@ export default defineChannel({
         return c.resume(owner, id, resumeBody.parse(a.body))
       })
     }),
+    POST('/runs/:id/voice', {
+      bodySchema: z.strictObject({}),
+      handler: handle((c, owner, id) => c.talk(owner, id))
+    }),
     POST('/runs/:id/cancel', {
       bodySchema: z.strictObject({}),
       handler: handle((c, owner, id) => c.cancel(owner, id))

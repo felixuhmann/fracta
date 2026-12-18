@@ -1,4 +1,4 @@
-const $ = id => document.getElementById(id)
+const $ = (id) => document.getElementById(id)
 const dialog = document.querySelector('dialog')
 const guardrails = {
   starts: ['Session starts', 1, 200, 40, 'Total attempts across all roles, including retries.'],
@@ -6,9 +6,27 @@ const guardrails = {
   depth: ['Split depth', 0, 8, 3, 'Levels below the root. Set to zero to prevent splits.'],
   revisions: ['Revisions', 0, 10, 1, 'Automatic corrections per task for rejected plans or outputs.'],
   maxBytes: ['Output bytes', 1, 131072, 131072, 'Combined file size per worker attempt.'],
-  spending: ['Spend (USD)', 0, null, null, 'Pause before another start if cost is unknown or reaches this amount. Admitted turns can still cost more. Leave blank for no cap.'],
-  running: ['Running', 1, 8, 2, 'Concurrent turns in the queue. The live SDK allows at most two across runs.'],
-  outstanding: ['Outstanding', 1, 16, 4, 'Wait when this many sessions are opening, queued or running across all runs.'],
+  spending: [
+    'Spend (USD)',
+    0,
+    null,
+    null,
+    'Pause before another start if cost is unknown or reaches this amount. Admitted turns can still cost more. Leave blank for no cap.'
+  ],
+  running: [
+    'Running',
+    1,
+    8,
+    2,
+    'Concurrent turns in the queue. The live SDK allows at most two across runs.'
+  ],
+  outstanding: [
+    'Outstanding',
+    1,
+    16,
+    4,
+    'Wait when this many sessions are opening, queued or running across all runs.'
+  ],
   queueSeconds: ['Queue time (s)', 1, 1800, 90, 'Seconds for opening a session and waiting in the queue.'],
   turnSeconds: ['Turn time (s)', 1, 1800, 90, 'Seconds allowed for each model turn.'],
   retries: ['Retries', 0, 5, 1, 'Extra attempts after a retryable failure.']
@@ -16,14 +34,36 @@ const guardrails = {
 const examples = {
   mission: {
     goal: 'Build an offline mission control dashboard from this flight log. Plot altitude over time, show peak altitude and mark the first temperature above 80 °C.',
-    source: 'seconds,altitude_m,temp_c\n0,0,22\n5,320,41\n10,870,65\n15,1420,80\n20,1860,84\n25,1530,77\n30,980,63',
+    source:
+      'seconds,altitude_m,temp_c\n0,0,22\n5,320,41\n10,870,65\n15,1420,80\n20,1860,84\n25,1530,77\n30,980,63',
     label: 'Flight log (CSV)',
     plan: [
       { id: 'root', file: 'index.html' },
-      { id: 'telemetry', parentId: 'root', goal: 'Validate the flight log and publish the flight metrics.', file: 'flight.json' },
-      { id: 'display', parentId: 'root', goal: 'Build the offline chart using sample data.', file: 'view.html' },
-      { id: 'parse', parentId: 'telemetry', goal: 'Parse and validate every row of the flight log.', file: 'samples.json' },
-      { id: 'analyze', parentId: 'telemetry', goal: 'Find the peak altitude and first temperature above 80 °C.', file: 'flight.json', dependencies: ['parse'] }
+      {
+        id: 'telemetry',
+        parentId: 'root',
+        goal: 'Validate the flight log and publish the flight metrics.',
+        file: 'flight.json'
+      },
+      {
+        id: 'display',
+        parentId: 'root',
+        goal: 'Build the offline chart using sample data.',
+        file: 'view.html'
+      },
+      {
+        id: 'parse',
+        parentId: 'telemetry',
+        goal: 'Parse and validate every row of the flight log.',
+        file: 'samples.json'
+      },
+      {
+        id: 'analyze',
+        parentId: 'telemetry',
+        goal: 'Find the peak altitude and first temperature above 80 °C.',
+        file: 'flight.json',
+        dependencies: ['parse']
+      }
     ]
   },
   numbers: {
@@ -40,9 +80,9 @@ let run
 let stream
 let selectedTask
 let mode
-const pathFor = id => '/runs/' + encodeURIComponent(id)
-const finished = status => ['completed', 'cancelled'].includes(status)
-const needsSource = run => run.status === 'blocked' || run.nodes.some(node => node.status === 'blocked')
+const pathFor = (id) => '/runs/' + encodeURIComponent(id)
+const finished = (status) => ['completed', 'cancelled'].includes(status)
+const needsSource = (run) => run.status === 'blocked' || run.nodes.some((node) => node.status === 'blocked')
 
 function element(tag, className, text) {
   const el = document.createElement(tag)
@@ -67,7 +107,9 @@ function error(message) {
 
 async function request(path, body, method = body ? 'POST' : 'GET') {
   const response = await fetch(path, {
-    method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: JSON.stringify(body)
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: JSON.stringify(body)
   })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
@@ -92,9 +134,12 @@ function buildLimits(prefix) {
     if (name === 'spending') {
       input.placeholder = 'No cap'
       input.step = 'any'
-      input.oninput = () => input.setCustomValidity(input.valueAsNumber <= 0 ? 'Enter a positive amount.' : '')
+      input.oninput = () =>
+        input.setCustomValidity(input.valueAsNumber <= 0 ? 'Enter a positive amount.' : '')
     }
-    input.oninvalid = () => { group.open = true }
+    input.oninvalid = () => {
+      group.open = true
+    }
     const title = element('label', '', label)
     title.htmlFor = input.id
     const hint = element('p', 'hint', help)
@@ -107,10 +152,12 @@ function buildLimits(prefix) {
 }
 
 function readLimits(form) {
-  return Object.fromEntries(Object.keys(guardrails).map(name => {
-    const input = form.elements[name]
-    return [name, input.value === '' ? null : input.valueAsNumber]
-  }))
+  return Object.fromEntries(
+    Object.keys(guardrails).map((name) => {
+      const input = form.elements[name]
+      return [name, input.value === '' ? null : input.valueAsNumber]
+    })
+  )
 }
 
 function fillLimits(form, limits = {}) {
@@ -130,44 +177,65 @@ function updateProvider() {
   else if (!$('draft').contains($('provider'))) $('limits').before($('provider'))
   $('credentials').hidden = mode.connected || (mode.live && !reconnect)
   $('resume').querySelector('button').disabled = !!reconnect
-  $('mode').textContent = example ? (mode.live ? 'Live SDK' : 'Local simulation')
-    : mode.connected ? 'Grok connected' : mode.live ? 'Live SDK' : 'Examples only'
+  $('mode').textContent = example
+    ? mode.live
+      ? 'Live SDK'
+      : 'Local simulation'
+    : mode.connected
+      ? 'Grok connected'
+      : mode.live
+        ? 'Live SDK'
+        : 'Examples only'
   $('mode').toggleAttribute('data-live', mode.live || (!example && mode.connected))
   $('example-mode').textContent = mode.live ? 'Live SDK · Billable' : 'Local simulations'
   $('disconnect').hidden = !mode.connected
   $('use-key').hidden = !mode.live || mode.connected || reconnect
   $('model').hidden = $('model-label').hidden = !mode.models.length
-  $('billing').textContent = reconnect ? 'Reconnect to ' + run.model + ' to resume this run.'
-    : mode.connected ? 'Your prompt and reference text go to xAI. Usage may incur charges.'
-    : mode.live ? 'Live SDK sessions may incur charges.' : 'Connect Grok to run your prompt, or try an example below.'
+  $('billing').textContent = reconnect
+    ? 'Reconnect to ' + run.model + ' to resume this run.'
+    : mode.connected
+      ? 'Your prompt and reference text go to xAI. Usage may incur charges.'
+      : mode.live
+        ? 'Live SDK sessions may incur charges.'
+        : 'Connect Grok to run your prompt, or try an example below.'
 }
 
 function setMode(value) {
   mode = value
-  $('model').replaceChildren(...mode.models.map(name => new Option(name, name)))
+  $('model').replaceChildren(...mode.models.map((name) => new Option(name, name)))
   if (mode.models.includes(mode.model)) $('model').value = mode.model
 }
 
 async function changeConnection(remove) {
   const body = remove ? undefined : { key: $('key').value.trim() }
   $('key').value = ''
-  const controls = document.querySelectorAll('#provider button, #key, #model, #examples button, #reset-draft, #start')
-  controls.forEach(control => { control.disabled = true })
+  const controls = document.querySelectorAll(
+    '#provider button, #key, #model, #examples button, #reset-draft, #start'
+  )
+  controls.forEach((control) => {
+    control.disabled = true
+  })
   $('connect').textContent = 'Checking…'
   error()
   try {
     setMode(await (await request('/connection', body, remove ? 'DELETE' : 'POST')).json())
   } catch {
-    error(remove ? 'Could not disconnect. Try again.' : 'Could not connect to Grok. Check your xAI key and try again.')
+    error(
+      remove
+        ? 'Could not disconnect. Try again.'
+        : 'Could not connect to Grok. Check your xAI key and try again.'
+    )
   } finally {
-    controls.forEach(control => { control.disabled = false })
+    controls.forEach((control) => {
+      control.disabled = false
+    })
     $('connect').textContent = 'Connect Grok'
     updateProvider()
     if (!remove && !mode.connected) $('credentials').hidden = false
   }
 }
 
-$('connection').onsubmit = event => {
+$('connection').onsubmit = (event) => {
   event.preventDefault()
   changeConnection(false)
 }
@@ -210,7 +278,7 @@ function sourceData(value) {
   if (!value.trim()) return {}
   if (example === 'mission') return { csv: value }
   const fields = value.trim().split(/\s*,\s*|\s+/)
-  if (fields.some(field => !field || !Number.isFinite(Number(field)))) {
+  if (fields.some((field) => !field || !Number.isFinite(Number(field)))) {
     throw Error('Enter numbers separated by commas or spaces.')
   }
   return { numbers: fields.map(Number) }
@@ -247,7 +315,9 @@ async function inspect(file) {
       frame.title = file.name
       frame.setAttribute('sandbox', 'allow-scripts')
       frame.referrerPolicy = 'no-referrer'
-      frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">` + data
+      frame.srcdoc =
+        `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">` +
+        data
       body.replaceChildren(frame)
     } else {
       const text = file.name.endsWith('.json') ? JSON.stringify(JSON.parse(data), null, 2) : data
@@ -268,8 +338,10 @@ function outputButton(file) {
 function taskTitle(node) {
   if (!example) return node.goal || node.id
   if (!node.parentId) return example === 'mission' ? 'Mission dashboard' : 'Maximum'
-  return ({ parse: 'Parse flight log', analyze: 'Analyze samples' })[node.id]
-    || node.id.replaceAll('-', ' ').replace(/^./, c => c.toUpperCase())
+  return (
+    { parse: 'Parse flight log', analyze: 'Analyze samples' }[node.id] ||
+    node.id.replaceAll('-', ' ').replace(/^./, (c) => c.toUpperCase())
+  )
 }
 
 function statusText(node) {
@@ -284,8 +356,11 @@ function detailsFor(node) {
   if (run) {
     const list = element('dl')
     const facts = [
-      ['Task', node.id], ['Status', statusText(node)], ['Role', node.role],
-      ['Revision', node.revision], ['Review', node.approved == null ? null : node.approved ? 'Approved' : 'Not approved']
+      ['Task', node.id],
+      ['Status', statusText(node)],
+      ['Role', node.role],
+      ['Revision', node.revision],
+      ['Review', node.approved == null ? null : node.approved ? 'Approved' : 'Not approved']
     ]
     for (const [label, value] of facts) {
       if (value != null) list.append(element('dt', '', label), element('dd', '', value))
@@ -307,8 +382,15 @@ function detailsFor(node) {
 
 function taskCard(node) {
   const card = element('div', 'task')
-  const symbol = !example ? 'tree-icon' : !node.parentId ? (example === 'mission' ? 'dashboard' : 'maximum')
-    : ['telemetry', 'display', 'parse', 'analyze'].includes(node.id) ? node.id : 'tree-icon'
+  const symbol = !example
+    ? 'tree-icon'
+    : !node.parentId
+      ? example === 'mission'
+        ? 'dashboard'
+        : 'maximum'
+      : ['telemetry', 'display', 'parse', 'analyze'].includes(node.id)
+        ? node.id
+        : 'tree-icon'
   const title = element('button', 'task-title')
   const tile = element('span', 'tile ' + symbol)
   tile.append(icon(symbol))
@@ -341,7 +423,7 @@ function renderTree() {
   $('empty').hidden = !!nodes.length
   $('tree').hidden = !nodes.length
   function branch(parentId) {
-    const children = nodes.filter(node => node.parentId === parentId)
+    const children = nodes.filter((node) => node.parentId === parentId)
     if (!children.length) return
     const group = element('ul')
     for (const node of children) {
@@ -356,18 +438,34 @@ function renderTree() {
   $('count').textContent = nodes.length + (nodes.length === 1 ? ' task' : ' tasks')
   $('tree').replaceChildren(branch() || '')
   if (selectedTask) {
-    const node = nodes.find(n => n.id === selectedTask)
+    const node = nodes.find((n) => n.id === selectedTask)
     if (node) detailsFor(node)
     else dialog.close()
   }
 }
 
+function messageNodes(message) {
+  return message
+    .split(/(https:\/\/\S+)/)
+    .filter(Boolean)
+    .map((part) => {
+      if (!part.startsWith('https://')) return document.createTextNode(part)
+      const link = element('a', '', 'Open voice room')
+      link.href = part
+      link.target = '_blank'
+      link.rel = 'noreferrer'
+      return link
+    })
+}
+
 function renderEvents() {
   $('event-count').textContent = run.events.length
-  const rows = run.events.toReversed().map(event => {
+  const rows = run.events.toReversed().map((event) => {
     const row = element('li')
     const date = new Date(event.time)
-    row.append(element('time', '', date.toLocaleTimeString('en-GB')), element('span', '', event.message))
+    const text = element('span')
+    text.append(...messageNodes(event.message))
+    row.append(element('time', '', date.toLocaleTimeString('en-GB')), text)
     return row
   })
   $('events').replaceChildren(...rows)
@@ -392,7 +490,7 @@ function renderRun(snapshot) {
   for (const key of ['tokens', 'reserved', 'remaining']) $(key).textContent = run[key].toLocaleString()
   $('cost').textContent = run.cost == null ? 'Unknown' : '$' + run.cost.toFixed(4)
   $('result').replaceChildren()
-  const root = run.nodes.find(node => !node.parentId)
+  const root = run.nodes.find((node) => !node.parentId)
   if (run.status === 'completed' && root) {
     for (const file of root.outputs) {
       const preview = element('button', 'primary', 'Preview ' + file.name)
@@ -401,13 +499,33 @@ function renderRun(snapshot) {
     }
   }
   $('resume').hidden = run.status !== 'blocked' && run.status !== 'paused'
+  const pending = !!run.voice?.pending
+  const room = pending ? run.voice.url : run.statusRoom
+  const showVoice = !!run.hearing && !terminal && (pending || run.status === 'running')
+  $('voice').hidden = !showVoice
+  if (showVoice) {
+    $('voice-link').hidden = !room
+    if (room) {
+      $('voice-link').href = room
+      $('voice-link').textContent = pending ? 'Speak' : 'Open the status room'
+    }
+    $('status-call').hidden = pending || !!run.statusRoom || run.status !== 'running'
+    $('voice-note').textContent = pending
+      ? room
+        ? 'Work is waiting for what you say. Fracta will state the problem and a suggested fix. Say what you want done.'
+        : 'Opening a voice room for this decision.'
+      : run.statusRoom
+        ? 'The status room is open. Ask where the plan stands.'
+        : 'Ask for a spoken status while this run continues.'
+  }
   if (previous?.status !== run.status) updateProvider()
   if (!$('resume').hidden) {
     const blocked = needsSource(run)
     $('prompt').textContent = blocked ? 'Input needed' : 'Run paused'
-    $('reason').textContent = run.nodes.find(n => n.status === 'blocked')?.question || run.reason
+    $('reason').textContent = run.nodes.find((n) => n.status === 'blocked')?.question || run.reason
     $('answer-label').textContent = blocked && example ? examples[example].label : 'Resolution'
     $('answer').required = blocked
+    $('resume').querySelector('button').textContent = pending ? 'Save note' : 'Resume run'
     if (previous?.status !== run.status) {
       $('answer').value = ''
       fillLimits($('resume'), run.limits)
@@ -469,7 +587,7 @@ function watch(snapshot) {
     }
     refresh()
   }
-  source.onmessage = event => {
+  source.onmessage = (event) => {
     if (source !== stream) return
     if (!event.lastEventId || Number(event.lastEventId) > (run.events.at(-1)?.id ?? -1)) refresh()
   }
@@ -480,7 +598,9 @@ function watch(snapshot) {
 
 async function action(submit) {
   const controls = document.querySelectorAll('aside button, aside textarea, aside input, aside select')
-  controls.forEach(control => { control.disabled = true })
+  controls.forEach((control) => {
+    control.disabled = true
+  })
   error()
   try {
     const snapshot = await (await submit()).json()
@@ -496,27 +616,47 @@ async function action(submit) {
   } catch (err) {
     error(err.message)
   } finally {
-    controls.forEach(control => { control.disabled = false })
+    controls.forEach((control) => {
+      control.disabled = false
+    })
     updateProvider()
   }
 }
 
-$('draft').onsubmit = event => {
+$('draft').onsubmit = (event) => {
   event.preventDefault()
   if ($('start').disabled) return
   $('key').value = ''
   const goal = $('goal').value.trim()
   if (!goal || goal.length > 16000) return error('Enter a prompt of up to 16,000 characters.')
-  if (!example && $('context').value.trim().length > 32000) return error('Use up to 32,000 characters of reference text.')
-  action(() => request('/runs', {
-    goal,
-    ...(example ? { example } : { model: $('model').value || undefined }),
-    ...sourceData($(example ? 'source' : 'context').value),
-    limits: readLimits($('draft'))
-  }))
+  if (!example && $('context').value.trim().length > 32000)
+    return error('Use up to 32,000 characters of reference text.')
+  action(() =>
+    request('/runs', {
+      goal,
+      ...(example ? { example } : { model: $('model').value || undefined }),
+      ...sourceData($(example ? 'source' : 'context').value),
+      limits: readLimits($('draft'))
+    })
+  )
 }
 $('cancel').onclick = () => action(() => request(pathFor(run.id) + '/cancel', {}))
-$('resume').onsubmit = async event => {
+$('status-call').onclick = async () => {
+  const button = $('status-call')
+  button.disabled = true
+  error()
+  try {
+    const data = await (await request(pathFor(run.id) + '/voice', {})).json()
+    const next = await (await request(pathFor(run.id))).json()
+    renderRun(next)
+    if (data.url) window.open(data.url, '_blank', 'noopener')
+  } catch (err) {
+    error(err.message)
+  } finally {
+    button.disabled = false
+  }
+}
+$('resume').onsubmit = async (event) => {
   event.preventDefault()
   const source = example && needsSource(run)
   const answer = $('answer').value.trim()
@@ -568,7 +708,7 @@ $('reset-draft').onclick = () => {
   choose(example)
 }
 $('import').onclick = () => $('upload-file').click()
-$('upload-file').onchange = async event => {
+$('upload-file').onchange = async (event) => {
   const file = event.target.files[0]
   if (!file) return
   event.target.value = ''
@@ -582,7 +722,9 @@ $('upload-file').onchange = async event => {
   }
 }
 $('source').oninput = updateLines
-$('source').onscroll = () => { $('lines').scrollTop = $('source').scrollTop }
+$('source').onscroll = () => {
+  $('lines').scrollTop = $('source').scrollTop
+}
 function setView(list) {
   $('tree').classList.toggle('outline', list)
   $('list').setAttribute('aria-pressed', list)

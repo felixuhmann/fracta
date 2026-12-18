@@ -65,11 +65,13 @@ export type Run = {
     reason: string
   }[]
   events: { id: number; message: string; time: number }[]
+  statusRoom?: string
   consultation?: {
     problem: string
     suggestion: string
     pending: boolean
     callId?: string
+    joinUrl?: string
     note?: string
     affected?: string[]
   }
@@ -133,6 +135,8 @@ export function snapshot(run: Run, queue: Attempt[]) {
     ...counts(run),
     events: run.events,
     limits: run.limits,
+    ...(run.consultation?.pending ? { voice: { pending: true, url: run.consultation.joinUrl } } : {}),
+    ...(run.statusRoom ? { statusRoom: run.statusRoom } : {}),
     nodes: Object.values(run.nodes).map((n) => {
       const position = queue.findIndex(
         (a) => a.job.title.startsWith(run.id + '.') && a.job.task.id === n.task.id && !a.revoked

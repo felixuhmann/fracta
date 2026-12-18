@@ -19,7 +19,7 @@ const staticFiles = new Map([
 ])
 const endpoints = {
   GET: /^\/runs\/[0-9a-f-]{36}(?:\/events|\/artifacts\/[a-z0-9.-]+)?$/,
-  POST: /^\/runs(?:\/[0-9a-f-]{36}\/(?:cancel|resume))?$/
+  POST: /^\/runs(?:\/[0-9a-f-]{36}\/(?:cancel|resume|voice))?$/
 }
 function secret() {
   return randomBytes(32).toString('hex')
