@@ -1,10 +1,10 @@
 # Fracta
 
-Fracta grades a goal, reviews proposed splits, and runs tasks when their inputs are verified. This prototype supports a flight dashboard and the maximum of a list of numbers. The dashboard is a single HTML download that works offline.
+Give Fracta a prompt and follow the work in a task tree. A grader decides whether one worker can finish the task. Larger jobs split into smaller ones. A separate reviewer checks the plan and the final answer.
 
-![Fracta splits a goal into tasks, reviews each split, runs independent tasks in parallel and sends failures back to the parent for revision.](docs/images/fracta.svg)
+![Fracta splits a goal into tasks, reviews each split, runs independent tasks in parallel and sends failures back for revision.](docs/images/fracta.svg)
 
-## Run the demo
+## Run your own prompt
 
 Use Node.js 22.13 or newer. In the repository root, run
 
@@ -13,17 +13,55 @@ npm ci
 npm start
 ```
 
-Open [Fracta](http://127.0.0.1:3000). Set `PORT` to change the port. The demo uses the embedded Grok Agent SDK for the channel, host files, and artifacts. A deterministic adapter simulates model replies and the two-slot FIFO queue. It makes no model calls.
+1. Open [Fracta](http://127.0.0.1:3000). Set `PORT` before starting to change the port.
+2. Describe the result you want in **Prompt**. Paste optional notes, code, or data into **Reference text**.
+3. Get an API key from the [xAI console](https://console.x.ai/). Enter it in **xAI API key** and choose **Connect Grok**. Select a text model available to your account.
+4. Check **Run guardrails**, then select **Start run**. Each model request can incur charges. A simple answer normally takes three requests for grading, writing, and review.
+5. Select a task to inspect its decision and files. If Fracta asks a question, enter your answer in **Resolution** and resume.
+6. Preview or download `answer.md`. Fracta displays Markdown as plain text. It can return code but cannot execute it, browse the web, or act on other services.
 
-1. Start **Mission control** with the sample CSV. Open the event timeline to see the rejected milliseconds contract and corrected split. Select any task to see its evidence and files.
-2. Download `index.html` and open it offline. Change the reading at 20 seconds to 80 °C and start another run. The heat alert disappears.
-3. Choose **Maximum**. Clear the numbers, start the run, then supply numbers to resume. The task stays a single leaf.
+The key stays in the local server's memory for your browser session. To clear it, choose **New run** and **Disconnect**, or stop the server. Closing a tab leaves the server running. Fracta sends your prompt, relevant reference text, clarifications, and work products to xAI over HTTPS. Keep secrets out of those inputs. The server saves run data on disk.
 
-The flight log must start with `seconds,altitude_m,temp_c` and contain finite numeric rows in strictly increasing time order. The first alert uses a strict threshold above 80 °C. The host generates the chart using a fixed template and checks it against the original log. Inputs and outputs have a 128 KiB file limit. An input near the limit can produce a larger JSON or HTML file that fails verification.
+## Adjust the limits
 
-## Use a live account
+Open **Run guardrails** before you start or when you resume. The defaults limit waiting, parallel work, and billable attempts. Resuming keeps completed work and starts already used.
 
-The project pins `@grok/agent-sdk` 0.8.2 and the `grok-4.7` model from its configuration examples. The SDK uses Cursor credentials. Check account access and billing before running live commands. Live sessions and evals can incur charges.
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| Session starts | 40 | Total role attempts, including rejected plans, retries, repairs, and cancelled admissions. |
+| Tasks | 12 | Total tasks, including the root. |
+| Split depth | 3 | Levels below the root. Zero prevents splits. |
+| Revisions | 1 | Automatic corrections per task after a rejected plan or output. |
+| Retries | 1 | Extra attempts after a failed request or invalid reply. |
+| Output bytes | 131072 | Combined size of files from one worker. |
+| Running | 2 | How many turns can run at once. The optional embedded SDK has a ceiling of two. |
+| Outstanding | 4 | How many open, queued, or running attempts the coordinator can admit across runs. |
+| Queue time | 90 seconds | Time allowed to open a session and wait for execution. |
+| Turn time | 90 seconds | Time allowed after execution starts. |
+| Spend | Off | Pause new attempts once reported cost reaches the USD threshold or cost is unknown. Already admitted turns can still incur charges. |
+
+A start counts one attempt, regardless of token usage. The spending threshold cannot guarantee a final bill. Check your provider's billing page for actual charges.
+
+## Try the examples without a key
+
+With `npm start`, both examples use scripted model replies and a local queue. The Grok Agent SDK serves the channel, stores run state, and publishes artifacts. These examples make no model requests, even when you connect a key.
+
+- **Mission control** builds an offline dashboard. Inspect the event timeline to see a milliseconds mismatch get corrected. Download `index.html` and open it offline. Change the reading at 20 seconds to 80 °C and run again. The heat alert disappears.
+- **Maximum** finds the largest value in a list. Clear the numbers, start a run, then supply numbers to resume.
+
+The flight log must start with `seconds,altitude_m,temp_c` and contain finite numeric rows in strictly increasing time order. The first alert uses a strict threshold above 80 °C. Fracta checks the finished chart against the original log. Each file has a 128 KiB ceiling. A large CSV can produce a larger JSON or HTML file that fails verification.
+
+## Return to a run
+
+Keep the run URL and use the same browser profile. State lives in `~/.fracta/demo` for the default server and `~/.fracta/live` for the optional SDK mode. Use one server per directory. The UI exposes only your runs and verified downloads. The SDK listens on a private loopback port.
+
+Locking your Mac leaves the server running while the computer stays awake. System sleep pauses local work and can interrupt requests. On macOS, use `caffeinate -i npm start` to prevent idle sleep while the server runs.
+
+After a server restart, reconnect your xAI key. Fracta pauses interrupted xAI requests because it cannot retrieve their replies. Retrying may incur another charge. SDK sessions have separate recovery through their event streams. An ambiguous SDK admission holds its reservation until reconciled.
+
+## Optional SDK account
+
+For SDK-backed model sessions and live examples, sign in with Cursor credentials. The project pins `@grok/agent-sdk` 0.8.2 and configures `grok-4.7`. Account access and model availability must be verified with a live run. This mode and live evals can incur charges.
 
 ```sh
 npx agent-sdk login
@@ -32,9 +70,7 @@ npm run validate
 npm run live
 ```
 
-The server checks the project and credentials before a live run. Live mode lets the grader choose a single leaf or a split. The two examples define the available input formats, outputs and trusted checks. Editing the goal does not add new kinds of work.
-
-State lives in `~/.fracta/demo` or `~/.fracta/live`. Use one server per state directory. Keep the browser cookie and the run URL to return to a run. Treat state and traces as private. The UI exposes only owned runs, safe events and verified downloads. The SDK runs on a private loopback port.
+In this mode, examples use SDK sessions. Connecting an xAI key switches your own prompts to the selected xAI model.
 
 ## Verify changes
 
@@ -43,20 +79,15 @@ npm run check
 npm test
 npx playwright install chromium --only-shell
 npm run browser
+npm run validate
 npm run evals -- --list
 ```
 
-The browser test reloads a running tree, downloads and opens the dashboard with networking disabled, then resumes a blocked maximum on a phone-sized viewport. The HTTP tests restart the Node process and check event replay and download authorization.
+The browser test runs the local app with simulated xAI HTTP replies. It checks connection isolation, spending and session limits, reconnection, review, and Markdown preview. It also reloads a running example, opens a downloaded dashboard offline, and resumes a blocked task on a phone-sized viewport. HTTP tests restart the server and check event replay and download authorization. Listing evals makes no model calls.
 
-After signing in, stop the live server before running `npm run smoke:live`. This checks a real grade, worker and file download. Add `-- --dashboard` to run both examples. The script prints elapsed time, usage, cost when available and the number of corrections. It writes a filtered event fixture and any dashboard under `~/.fracta/checks`. Run `npm run evals` for the live SDK cases.
+After SDK sign-in, stop the live server before running `npm run smoke:live`. This checks a real grade, worker, and file download. Add `-- --dashboard` to run both examples. The script prints elapsed time, usage, cost when available, and the number of corrections. It writes a filtered event fixture and any dashboard under `~/.fracta/checks`. Use `npm run evals` to execute live SDK cases.
 
-## Run controls
-
-The UI origin accepts JSON at `POST /runs` with a goal, optional CSV string or numbers array, and optional limits. Read the snapshot at `GET /runs/:id` or subscribe to `GET /runs/:id/events` with an optional `Last-Event-ID`. Supply the snapshot revision to `POST /runs/:id/resume` with missing input, a resolution or updated limits. To reopen a shared split, include an `affected` array of node IDs and a resolution. Cancel with `POST /runs/:id/cancel` and an empty JSON object. Download current output keys at `GET /runs/:id/artifacts/:key`.
-
-Each run allows up to 40 starts, 12 nodes, depth 3 and one automatic correction per node by default. The optional `limits.spending` threshold pauses new starts if the estimate is unavailable or reaches the threshold. Admitted turns can incur additional cost. If admission is uncertain, restart the host to reconcile it. An unresolved reservation stays held.
-
-[Architecture and demo plan](ARCHITECTURE.md) · [Meeting and Grok SDK review](docs/plan-review.md)
+[Architecture and HTTP routes](ARCHITECTURE.md) · [Meeting and Grok SDK review](docs/plan-review.md)
 
 ## Developing with Codex
 

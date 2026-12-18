@@ -8,7 +8,15 @@ Fracta answers one question at every node in a project tree.
 
 A yes creates a leaf. A no prompts a split. A missing input pauses that branch. The user should be able to see why each decision happened, inspect the result of any leaf and open the finished build.
 
-Use the [Grok Agent SDK][sdk] for execution, queuing, storage and testing. Fracta decides what can run, what counts as success and what must change after a failure. The [meeting and SDK review](docs/plan-review.md) records the evidence behind these choices.
+Use the [Grok Agent SDK][sdk] for the private channel, storage, artifacts, and optional SDK sessions. Fracta decides what can run, what counts as success and what must change after a failure. The [meeting and SDK review](docs/plan-review.md) records the evidence behind these choices.
+
+## User prompts
+
+Open on an empty task. A goal and optional reference text define a document request. The goal can contain up to 16,000 characters and the reference up to 32,000. Only explicit example selection or a structured example input selects a demo contract. Example guides stay outside the agent instructions.
+
+The default server verifies a browser's xAI key with the [language model catalog](https://docs.x.ai/developers/rest-api-reference/inference/models). It keeps the key in process memory and binds access to an HTTP-only browser cookie. A run records the selected model. Each role gets a separate [chat completion](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions). Disconnect aborts outstanding calls and clears the key. A restart pauses interrupted calls for an explicit retry. A provider may have billed the original request.
+
+Each document worker produces one Markdown file. A split assigns the parent output to a child that combines the other outputs. Dependencies name intermediate files such as `part-notes.md`. Workers receive only their declared inputs. The host checks names, size, and nonempty content. A fresh reviewer compares the candidate `answer.md` with the original prompt, reference, and clarifications before publication. A rejection returns feedback to its writer. This review uses the same selected model and cannot guarantee factual accuracy.
 
 ## The first demo
 
@@ -89,21 +97,24 @@ The coordinator resolves check names to trusted functions and records input dige
 
 ## Session queue and limits
 
-**Fracta decides eligibility. Grok queues admitted turns.** Keep pending roles in the task tree. A missing approval, unresolved conflict or pending artifact costs no session. When work becomes eligible, submit it in readiness order. Use one SDK mount with [`maxRunningTurns: 2`][config] across all roles. Grok runs two turns concurrently and queues excess turns in arrival order. Show `waiting for input`, `ready`, `queued` and `running` separately.
+Open **Run guardrails** before starting or resuming to change any default. The coordinator keeps ineligible work in the tree. The direct xAI adapter and local examples each use a FIFO queue. The optional SDK mode uses one mount with [`maxRunningTurns: 2`][config]. Each new admission uses the run's outstanding limit against the total across runs. The UI distinguishes waiting for input, ready, queued, and running.
 
 | Default | Enforcement |
 | --- | --- |
 | **40 session starts per run** | Count all role attempts including rejected plans, repairs, re-grades, retries and admitted turns cancelled while queued. Replaying a session or reading a file is free of starts. |
-| **2 running turns** | Grok enforces this across sessions. Submit at most four outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
+| **2 running, 4 outstanding** | Count outstanding attempts across runs, including sessions being opened, to limit stale queued work. Leave further eligible roles in the tree. |
 | **12 nodes, depth 3** | Root is depth zero. Count the current proposed tree including the root. Preserve replaced revisions in history. A limit never makes a task ready. |
 | **1 revision per node** | Charge a rejected split to its planner node and a failed output to its leaf. Keep stable node identities and revision counters through replans. Pause for a decision if a second correction would be needed. |
-| **90 seconds per running turn** | Start at `turn.started`. Give admission and queueing a separate 90-second deadline from dispatch. On expiry, stop the attempt and report the phase that timed out. |
+| **90 seconds waiting, 90 seconds running** | Start the queue deadline at dispatch and the separate turn deadline at `turn.started`. On expiry, stop the attempt and report the phase that timed out. |
+| **1 retry** | Retry a failed request or invalid role reply. Zero disables retries. |
+| **128 KiB per worker** | Limit the total output bytes from an attempt. The host also caps each file at 128 KiB. |
+| **No spending threshold** | When configured, stop new starts at the threshold or if reported cost is unknown. |
 
-For a successful first pass with `N` nodes and `S` splits, budget `N` grades, `S` plans, `S` reviews and `N − S` workers. That totals **`2N + S`**. Each split adds at least two edges, so `2S ≤ N − 1`. At 12 nodes there are at most five splits, giving **29 starts and 11 spare**. The five-node dashboard needs 12. Repairs and retries share the spare capacity. A run may still pause if several branches need work.
+For a successful example run on the first pass with `N` nodes and `S` splits, budget `N` grades, `S` plans, `S` reviews and `N − S` workers. That totals **`2N + S`**. Each split adds at least two edges, so `2S ≤ N − 1`. At 12 nodes there are at most five splits, giving **29 starts and 11 spare**. The five-node dashboard needs 12. A document run adds one final answer review, so a single leaf needs three starts. Repairs and retries share the spare capacity. A run may still pause if several branches need work.
 
 - Serialize admissions in the coordinator. Reserve one start against a unique run, node, revision, role and attempt before `send()`. Convert the reservation to a counted start on admission. Release only confirmed non-starts. Hold ambiguous reservations until reconciled.
-- Before expanding a split, account for all spent and reserved starts plus the minimum remaining roles across the proposed tree. Count each role once. Assume ungraded children can be leaves and recompute on each split. Pause if the total would exceed 40. With the default budget, refuse start 41. Preserve completed work and report the shortfall.
-- Record usage once per turn and reconcile against the SDK [cost endpoint][http]. Show missing costs as unknown. Support an optional run spending threshold. When configured, pause new dispatch if estimates are unavailable or the threshold is reached. Already admitted work can incur further cost. Verify the account’s grant and measure a full run with a repair before choosing a dollar default.
+- Before expanding a split, account for all spent and reserved starts plus the minimum remaining roles across the proposed tree. Count each role once. Assume ungraded children can be leaves and recompute on each split. Pause if the total would exceed the configured budget. With the default budget, refuse start 41. Preserve completed work and report the shortfall.
+- Record usage once per turn. Use the SDK [cost endpoint][http] or divide [xAI cost ticks](https://docs.x.ai/developers/cost-tracking) by 10 billion to get USD. Show missing costs as unknown. Support an optional run spending threshold. When configured, pause new dispatch if estimates are unavailable or the threshold is reached. Already admitted work can incur further cost. Verify the account’s grant and measure a full run with a repair before choosing a dollar default.
 
 ## Conflict resolution
 
@@ -119,7 +130,7 @@ Record the failed requirement, expected and actual values, affected nodes and co
 
 **Example.** Telemetry promises seconds while Display expects milliseconds. Reject the root split before either child is graded. If a parser later writes milliseconds despite agreeing to seconds, repair just the parser. If both branches must adopt a new time unit, their shared owner is the root. It must approve a revised plan through a fresh review.
 
-For a malformed response or failed turn, allow one retry of the same role with the error attached, subject to the same start budget. Pause on repeated failure. A timeout requires explicit resume. For a semantic failure, use the revision rules above.
+For a malformed response or failed turn, allow one retry by default for the same role with the error attached, subject to the same start budget. Pause on repeated failure. A timeout requires explicit resume. For a semantic failure, use the revision rules above.
 
 On reopening, revoke publication rights for affected attempts immediately. Withdraw pending work and request stops for queued or running attempts. After approval, re-grade changed task contracts and re-run consumers whose bound inputs or interfaces changed, including transitive consumers. Keep unaffected artifacts. Ignore late results for superseded attempts, but count their usage. Recheck the assembled root before marking the run complete.
 
@@ -127,7 +138,7 @@ On reopening, revoke publication rights for affected attempts immediately. Withd
 
 ### First local experiment
 
-Use Node.js 22.13 or newer and a Grok Build account. Follow the [quickstart][sdk], record the installed version and pin the working SDK and model settings. The checkout pins the SDK in package-lock.json. See the README for local commands.
+Use Node.js 22.13 or newer. Live SDK sessions require a separate account. Follow the [quickstart][sdk], record the installed version and pin the working SDK and model settings. The checkout pins the SDK in package-lock.json. See the README for local commands.
 
 ```sh
 npm install --global @grok/agent-sdk
@@ -176,7 +187,10 @@ Expose these paths relative to the Fracta channel. The local UI server forwards 
 
 | Route | Behavior |
 | --- | --- |
-| `POST /runs` | Validate the goal, inputs and limits. Return a run ID. |
+| `GET /mode` | Return connection status and available model IDs. |
+| `POST /connection` | Validate an xAI key and keep it in memory for this browser. |
+| `DELETE /connection` | Disconnect this browser and abort its xAI requests. |
+| `POST /runs` | Validate the goal, optional context, selected model, and limits. An example can specify CSV or numbers. Return the initial snapshot. |
 | `GET /runs/:id` | Show the tree, approvals, blockers, queue positions, usage and remaining starts. |
 | `GET /runs/:id/events` | Stream safe events over SSE. Replay from the last run event ID without repeating work. |
 | `POST /runs/:id/resume` | Supply missing input, resolve a conflict or adjust a limit against the expected revision. Reject stale submissions and retain spent budget. |
