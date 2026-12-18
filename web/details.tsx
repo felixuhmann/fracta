@@ -130,12 +130,15 @@ export function Timeline({ run }: { run: Snapshot }) {
       <h2>Event timeline</h2>
 
       <ol>
-        {run.events.toReversed().map((event) => (
-          <li key={event.id}>
-            <time>{new Date(event.time).toLocaleTimeString('en-GB')}</time>
-            {event.message}
-          </li>
-        ))}
+        {run.events
+          .filter((event) => !event.progress)
+          .reverse()
+          .map((event) => (
+            <li key={event.id}>
+              <time>{new Date(event.time).toLocaleTimeString('en-GB')}</time>
+              {event.message}
+            </li>
+          ))}
       </ol>
     </section>
   )

@@ -118,6 +118,33 @@ function setup(t: TestContext) {
   return { state, driver: new GrokDriver(args, url, 'local-test') }
 }
 
+test('tool activity names only recognized actions and omits private arguments and results', async (t) => {
+  const { driver, state } = setup(t)
+  const session = await driver.open(job)
+  state.events = [
+    event(0, 'reasoning.appended', { text: 'private thoughts' }),
+    event(1, 'actions.requested', {
+      calls: [
+        { toolName: 'WebSearch', args: { query: 'private query' } },
+        { toolName: 'webSearch' },
+        { toolName: 'private-tool' },
+        { toolName: 'WebFetch', args: { url: 'private URL' } }
+      ]
+    }),
+    event(2, 'actions.completed', { results: [{ output: 'private result' }] }),
+    event(3, 'actions.requested', { calls: [{ toolName: 'Write', args: { contents: 'private draft' } }] }),
+    finished
+  ]
+  const events: TurnEvent[] = []
+  await session.wait(0, async (e) => {
+    events.push(e)
+  })
+  assert.deepEqual(events, [
+    { type: 'tool', index: 1, turnId: 'turn_1', actions: ['search the web', 'open a web page'] },
+    { type: 'tool', index: 3, turnId: 'turn_1', actions: ['write a file'] }
+  ])
+})
+
 test('fresh worker uses declared inputs, relays ordered progress and reads only its own outputs', async (t) => {
   const { driver, state } = setup(t)
   const session = await driver.open(job)

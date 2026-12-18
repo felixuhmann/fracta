@@ -32,6 +32,24 @@ import {
   splitReason
 } from './planning.ts'
 
+function intent(job: Attempt['job']) {
+  switch (job.role) {
+    case 'grader':
+      return 'Checking the inputs and whether one worker can finish within the time and size limits.'
+    case 'planner':
+      return 'Dividing the work into tasks and assigning each file to a worker.'
+    case 'worker': {
+      const file = job.task.outputs[0].artifact
+      if (job.feedback) return 'Revising ' + file + ' after feedback.'
+      return file === 'answer.md' ? 'Writing answer.md for independent review.' : 'Writing ' + file + '.'
+    }
+    case 'reviewer':
+      return job.candidate
+        ? 'Checking the answer against the original request and available sources.'
+        : 'Checking the proposed tasks for gaps, conflicting outputs and missing dependencies.'
+  }
+}
+
 function admission(run: Run) {
   return { owner: run.owner, model: run.model, running: run.limits.running }
 }
@@ -417,15 +435,27 @@ export class Coordinator {
       log(run, a.job.task.id + ' · ' + a.job.role + ' admitted')
       this.arm(run, a)
     })
+    let startId: number | undefined
+    let received = 0
     const emit = (e: TurnEvent) =>
       this.write(() => {
         if (e.index <= a.index || a.phase === 'finished') return
         a.index = e.index
         a.turnId = e.turnId ?? a.turnId
         if (a.revoked) return
-        if (e.type === 'tool') {
+        if (e.type === 'thinking') {
+          if (startId && !received)
+            log(run, a.job.task.id + ' · ' + a.job.role + ' thinking', { startId, thinking: true })
+        } else if (e.type === 'progress') {
+          if (!startId || !Number.isSafeInteger(e.bytes) || e.bytes <= received) return
+          received = e.bytes
+          log(run, a.job.task.id + ' · ' + a.job.role + ' responding', { startId, bytes: received })
+        } else if (e.type === 'tool') {
           a.tool = true
-          log(run, a.job.task.id + ' · tool activity', trace(a.job, a.job.role, 'tool', 'Requested a tool.'))
+          const activity = e.actions?.length
+            ? 'Asked to ' + new Intl.ListFormat('en').format(e.actions) + '.'
+            : 'Requested a tool.'
+          log(run, a.job.task.id + ' · tool activity', trace(a.job, a.job.role, 'tool', activity))
         } else {
           const started = e.type === 'started' && a.phase !== 'running'
           if (started) {
@@ -434,11 +464,9 @@ export class Coordinator {
             this.arm(run, a)
           }
           run.nodes[a.job.task.id].status = a.phase === 'running' ? 'running' : 'queued'
-          log(
-            run,
-            a.job.task.id + ' · ' + a.job.role + ' ' + a.phase,
-            started ? trace(a.job, a.job.role, 'start', 'Turn started.') : undefined
-          )
+          const message = a.job.task.id + ' · ' + a.job.role + ' ' + a.phase
+          if (started) startId = log(run, message, trace(a.job, a.job.role, 'start', intent(a.job)))
+          else log(run, message)
         }
       })
     let outcome: Outcome
@@ -501,7 +529,8 @@ export class Coordinator {
         n.retries = 0
         const { missing } = binding(run, n)
         const question = grade.decision === 'blocked' ? publicText(run, grade.question) : ''
-        const summary = grade.decision + '. ' + n.evidence
+        const decision = { ready: 'Ready for one worker.', split: 'Split the task.', blocked: 'Blocked.' }
+        const summary = decision[grade.decision] + ' ' + n.evidence
         log(
           run,
           n.task.id + ' · ' + summary,

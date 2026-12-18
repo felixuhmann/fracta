@@ -346,8 +346,8 @@ function Workspace({ email, route }: { email: string; route: ReturnType<typeof u
                 <Transcript task={selected} events={run.events} replay={replaying} />
               </Suspense>
               <p className="hint mt-4">
-                {replaying ? 'Playing recorded events.' : 'Updates after each action or validated reply.'}{' '}
-                Private inputs and internal reasoning are hidden.
+                {replaying ? 'Playing recorded events.' : 'Explanations come from validated replies.'} Drafts
+                and internal reasoning stay private.
               </p>
             </TabsContent>
             <TabsContent value="details">

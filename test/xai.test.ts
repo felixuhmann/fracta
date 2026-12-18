@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test, type TestContext } from 'node:test'
 import { z } from 'zod'
-import { bytesLimit, roleSchema, type Job } from '../src/contracts.ts'
+import { bytesLimit, roleSchema, type Job, type OutputActivity } from '../src/contracts.ts'
 import { complete, listModels } from '../src/xai.ts'
 
 const key = 'fake-secret-key'
@@ -225,4 +225,99 @@ test('xAI cost ticks distinguish free and billed turns, even if the answer is in
   assert.deepEqual((await run()).usage, { tokens: 3, cost: 0 })
   ticks = 125_000_000
   assert.deepEqual((await run()).usage, { tokens: 3, cost: 0.0125 })
+})
+
+function stream(frames: unknown[]) {
+  const events = frames.map(
+    (frame) => 'data: ' + (typeof frame === 'string' ? frame : JSON.stringify(frame)) + '\r\n\r\n'
+  )
+  const body = Buffer.from(': keepalive\r\n\r\n' + events.join(''))
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        const size = body.length > bytesLimit ? 8192 : 13
+        for (let i = 0; i < body.length; i += size) controller.enqueue(body.subarray(i, i + size))
+        controller.close()
+      }
+    }),
+    { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }
+  )
+}
+
+const chunk = (delta: unknown, finish_reason: string | null = null) => ({
+  choices: [{ index: 0, delta, finish_reason }]
+})
+const bill = { choices: [], usage: { total_tokens: 42, cost_in_usd_ticks: 125_000_000 } }
+
+test('streamed turns count only output bytes and release validated content after a complete response', async (t) => {
+  const text = JSON.stringify({ ...answer, report: 'Résumé' })
+  const requests = mock(t, () =>
+    stream([
+      chunk({ reasoning_content: 'private thoughts' }),
+      chunk({ reasoning_content: 'still private' }),
+      chunk({ content: text.slice(0, 15) }),
+      ...Array.from(text.slice(15), (content) => chunk({ content })),
+      chunk({}, 'stop'),
+      bill,
+      '[DONE]'
+    ])
+  )
+  const progress: OutputActivity[] = []
+  const result = await complete(
+    key,
+    model,
+    job,
+    new AbortController().signal,
+    undefined,
+    async (activity) => {
+      progress.push(activity)
+    }
+  )
+  const body = await requests[0].json()
+  assert.equal(body.stream, true)
+  assert.equal(body.stream_options.include_usage, true)
+  assert.deepEqual(progress, [
+    { type: 'thinking' },
+    { type: 'progress', bytes: Buffer.byteLength(text.slice(0, 15)) }
+  ])
+  assert.deepEqual(result, {
+    status: 'completed',
+    text: '{"report":"Résumé"}',
+    files: answer.files,
+    usage: { tokens: 42, cost: 0.0125 }
+  })
+})
+
+test('incomplete or invalid streams fail closed and retain reported usage', async (t) => {
+  const content = JSON.stringify(answer)
+  let frames: unknown[] = []
+  mock(t, () => stream(frames))
+  for (frames of [
+    [chunk({ content }, 'stop'), bill],
+    [chunk({ content }), bill, '[DONE]'],
+    [chunk({ content }, 'length'), bill, '[DONE]'],
+    [chunk({ content, tool_calls: [{}] }, 'stop'), bill, '[DONE]'],
+    [chunk({ content: 'invalid' }, 'stop'), bill, '[DONE]'],
+    [...Array(9).fill(chunk({ content: 'x'.repeat(bytesLimit) })), chunk({}, 'stop'), bill, '[DONE]'],
+    [chunk({ content }, 'stop'), bill, 'malformed', '[DONE]']
+  ]) {
+    assert.deepEqual(await run(), {
+      status: 'failed',
+      text: '',
+      files: {},
+      usage: { tokens: 42, cost: 0.0125 }
+    })
+  }
+})
+
+test('cancelling while receiving output discards the draft and keeps usage already reported', async (t) => {
+  const controller = new AbortController()
+  mock(t, () => stream([bill, chunk({ content: 'draft' }), chunk({ content: 'more' }), '[DONE]']))
+  const progress: OutputActivity[] = []
+  const result = await complete(key, model, job, controller.signal, undefined, async (activity) => {
+    progress.push(activity)
+    controller.abort()
+  })
+  assert.deepEqual(progress, [{ type: 'progress', bytes: 5 }])
+  assert.deepEqual(result, { status: 'cancelled', text: '', files: {}, usage: { tokens: 42, cost: 0.0125 } })
 })

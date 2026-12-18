@@ -115,7 +115,7 @@
 .transcript-latest:hover {
   background: var(--hover);
 }
-.transcript-turn:is([data-kind='start'], [data-kind='notice']) p {
+.transcript-turn[data-kind='notice'] p {
   font-size: 13px;
   color: var(--muted);
 }
@@ -133,5 +133,46 @@
   }
   .transcript-turn {
     gap: 2px 7px;
+  }
+}
+
+.transcript-turn[data-active='true'] {
+  border-radius: 14px;
+  padding: 12px;
+  border: 1px solid var(--card-border);
+  background: var(--panel);
+}
+.transcript-turn[data-active='true'] p {
+  color: var(--foreground);
+}
+.transcript-activity {
+  grid-column: 2;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+}
+.transcript-activity svg {
+  color: var(--blue);
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.transcript-activity span + span {
+  color: var(--blue);
+  margin-left: auto;
+}
+@keyframes transcript-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-activity svg {
+    animation: transcript-spin 1.4s linear infinite;
   }
 }

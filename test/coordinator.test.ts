@@ -124,9 +124,13 @@ test('the live event cursor replays the same node turns as the snapshot', async 
             await emit({ type: 'queued', index: 0 })
             await emit({ type: 'started', index: 1, turnId: 'private-turn' })
             if (job.role === 'worker') {
-              await emit({ type: 'tool', index: 2 })
+              await emit({ type: 'tool', index: 2, actions: ['search the web'] })
               await emit({ type: 'tool', index: 2 })
               toolDuringTurn = live.at(-1)?.trace?.kind === 'tool'
+              await emit({ type: 'progress', index: 3, bytes: 42 })
+              await emit({ type: 'progress', index: 3, bytes: 60 })
+              await emit({ type: 'progress', index: 4, bytes: 12 })
+              await emit({ type: 'progress', index: 5, bytes: Number.NaN })
             }
             return answer(job)
           },
@@ -162,8 +166,17 @@ test('the live event cursor replays the same node turns as the snapshot', async 
       ['orchestrator', 'notice', 1]
     ]
   )
+  const worker = live.find((e) => e.trace?.role === 'worker' && e.trace.kind === 'start')!
+  assert.deepEqual(
+    live.flatMap((e) => e.progress ?? []),
+    [{ startId: worker.id, bytes: 42 }]
+  )
   const traces = transcript(done)
+  assert.match(traces[0].text, /Checking the inputs/)
+  assert.match(traces[2].text, /Writing answer.md/)
+  assert.match(traces[5].text, /Checking the answer/)
   assert.match(traces[1].text, /ready.*One short document/i)
+  assert.match(traces[3].text, /search the web/)
   assert.match(traces[4].text, /Wrote answer.md/)
   assert.match(traces[6].text, /approved the answer/i)
   assert.match(traces[7].text, /verified.*answer.md/i)
@@ -231,6 +244,15 @@ test('a short deliverable still needs a plan for independent work or an exceeded
     assert.ok(transcript(done).some((t) => t.role === 'orchestrator' && reason.test(t.text)))
     assert.equal(done.nodes.length, 3)
   }
+})
+test('the transcript distinguishes a grader decision from a forced split', async () => {
+  const { c } = setup()
+  const { id } = await c.create(owner, { ...request, limits: { maxBytes: 32, depth: 0 } })
+  const turns = transcript(await until(c, id, 'paused'))
+  assert.ok(turns.some((t) => t.role === 'grader' && /Ready for one worker/.test(t.text)))
+  assert.ok(
+    turns.some((t) => t.role === 'orchestrator' && /Splitting the task.*64 bytes.*32 byte/.test(t.text))
+  )
 })
 test('reject incompatible schemas before descent and bind verified bytes only', async () => {
   const { c, jobs, published, store } = setup((job) => {
@@ -464,6 +486,7 @@ test('an opening session cancelled before admission stops on arrival and late su
     async wait(_, emit) {
       await emit({ index: 0, type: 'started' })
       await emit({ index: 1, type: 'tool' })
+      await emit({ index: 2, type: 'progress', bytes: 123 })
       return {
         status: 'completed',
         text: JSON.stringify({ decision: 'split', evidence: 'revoked response' }),
@@ -484,7 +507,7 @@ test('an opening session cancelled before admission stops on arrival and late su
     ['notice']
   )
   assert.match(transcript(r)[0].text, /cancelled/i)
-  assert.doesNotMatch(JSON.stringify(r.events), /revoked response/)
+  assert.doesNotMatch(JSON.stringify(r.events), /revoked response|progress/)
 })
 test('a running timeout stops the session and pauses without retry', async () => {
   const { c } = setup(answer, 60, 10)

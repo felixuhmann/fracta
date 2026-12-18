@@ -119,6 +119,7 @@ test('accounts isolate run history, SSE, replay and downloads across a restart',
   assert.equal(ids[0], 3)
   const done = await json(owner(path))
   assert.equal(done.status, 'completed')
+  assert.equal(done.tokens, 126)
   assert.deepEqual(
     ids,
     done.events.slice(2).map((e: { id: number }) => e.id)
@@ -154,7 +155,7 @@ test('accounts isolate run history, SSE, replay and downloads across a restart',
   }
   assert.doesNotMatch(
     JSON.stringify([connection, start, done, replay, events, list]),
-    /private-completion-|replySchema|xai-host-test-key/
+    /private-completion-|private-deliberation|Danube|replySchema|xai-host-test-key/
   )
 
   const schema = new URL(app.databaseUrl).searchParams.get('schema')!

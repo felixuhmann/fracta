@@ -17,6 +17,8 @@ const roles: string[] = []
 const prompt = 'Prepare a short design proposal'
 const answer =
   '# Proposal\n\nA quiet reading room.\n\n```svg\n<svg viewBox="0 0 10 10"><title>Room plan</title><path d="M0,0L10,10"/><script>alert(1)</script></svg>\n```'
+const thinking = Promise.withResolvers<void>()
+const advance = Promise.withResolvers<void>()
 const release = Promise.withResolvers<void>()
 const part = { artifact: 'part-notes.md', schema: 'markdown-v1', timeUnit: 'none' }
 const children = [
@@ -48,7 +50,6 @@ globalThis.fetch = async (input, init) => {
   const { role, job }: { role: string; job: Job } = JSON.parse(body.messages[1].content)
   roles.push(role)
   const root = job.task.id === 'root'
-  if (role === 'grader' && root && job.task.goal === prompt) await release.promise
   let value
   if (role === 'grader') {
     value =
@@ -77,6 +78,29 @@ globalThis.fetch = async (input, init) => {
       files: { [job.task.outputs[0].artifact]: research ? 'Quiet room' : answer }
     }
   } else value = { approved: true, evidence: 'Reviewed and approved.' }
+  if (role === 'grader' && root && job.task.goal === prompt) {
+    assert.equal(body.stream, true)
+    const content = JSON.stringify(value)
+    return new Response(
+      new ReadableStream({
+        async start(controller) {
+          const send = (chunk: unknown) =>
+            controller.enqueue(Buffer.from('data: ' + JSON.stringify(chunk) + '\n\n'))
+          send({ choices: [{ delta: { reasoning_content: 'Private reasoning' } }] })
+          await thinking.promise
+          send({ choices: [{ delta: { content: content.slice(0, 20) } }] })
+          await advance.promise
+          send({ choices: [{ delta: { content: content.slice(20, 45) } }] })
+          await release.promise
+          send({ choices: [{ delta: { content: content.slice(45) }, finish_reason: 'stop' }] })
+          send({ choices: [], usage: { total_tokens: 55, cost_in_usd_ticks: 100_000_000 } })
+          controller.enqueue(Buffer.from('data: [DONE]\n\n'))
+          controller.close()
+        }
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    )
+  }
   return Response.json({
     choices: [{ message: { content: JSON.stringify(value) } }],
     usage: { total_tokens: 55, cost_in_usd_ticks: 100_000_000 }
@@ -125,6 +149,7 @@ try {
   await button('Create account').waitFor()
   await capture('signin')
   await button('Create account').click()
+  await page.locator('#auth-email:focus').waitFor()
   await credentials()
   await capture('workspace')
   assert.ok(await page.isDisabled('#start'))
@@ -151,13 +176,30 @@ try {
   await status('running')
   await page.locator('.task [data-role=grader]').click()
   const log = page.getByRole('log')
-  await log.getByText('Turn started.').waitFor()
-  assert.ok(!(await log.innerText()).includes('Private background'))
+  await log.getByText(/Checking the inputs/).waitFor()
+  await log.getByText('Thinking').waitFor()
+  assert.doesNotMatch(await log.innerText(), /Private reasoning|response bytes/)
+  thinking.resolve()
+  await log.getByText('20 response bytes received').waitFor()
+  advance.resolve()
+  await log
+    .getByRole('timer')
+    .filter({ hasText: /^[1-9]\d*s elapsed$/ })
+    .waitFor()
+  await log.getByText('45 response bytes received').waitFor()
+  assert.equal(await log.getByText(/response bytes received/).count(), 1)
+  assert.doesNotMatch(
+    await log.innerText(),
+    /Private background|Private reasoning|decision|One short proposal/i
+  )
+  await capture('streaming')
   assert.match(page.url(), /runs\/.*task=root/)
   release.resolve()
   await log.getByText(/Splitting the task.*Collect requirements.*Design the solution/).waitFor()
   await status('completed')
   await log.getByText('Verified answer.md').waitFor()
+  assert.equal(await log.getByRole('timer').count(), 0)
+  assert.equal(await log.getByText('Decision').count(), 1)
   await centered()
   await capture('transcript')
   await button('Close').click()
@@ -225,6 +267,12 @@ try {
   await button('Previous step').click()
   await page.locator('.task [data-role=grader]').waitFor()
   await capture('replay')
+  for (let step = 0; step < 4; step++) await button('Next step').click()
+  await page.locator('.task [data-role=grader]').click()
+  await log.getByText('20 response bytes received').waitFor()
+  assert.equal(await log.getByRole('timer').count(), 0)
+  assert.doesNotMatch(await log.innerText(), /45 response bytes|One short proposal|Private reasoning/)
+  await button('Close').click()
   await button('Play recording').click()
   await status('completed')
   assert.equal(roles.length, count)
@@ -281,6 +329,8 @@ try {
   if (process.env.SCREENSHOTS) await page.screenshot({ path: '.audit/failure.png' })
   throw error
 } finally {
+  thinking.resolve()
+  advance.resolve()
   release.resolve()
   globalThis.fetch = originalFetch
   await browser.close()

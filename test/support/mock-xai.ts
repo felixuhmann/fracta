@@ -27,13 +27,24 @@ globalThis.fetch = async (input, init) => {
   }
   assert.equal(url.pathname, '/v1/chat/completions')
   assert.equal(request.method, 'POST')
-  const { messages, model } = await request.json()
+  const { messages, model, stream, stream_options } = await request.json()
   assert.equal(model, 'grok-test')
   const { role } = JSON.parse(messages[1].content)
   assert.ok(Object.hasOwn(replies, role))
-  return Response.json({
-    id: 'private-completion-' + role,
-    choices: [{ message: { content: JSON.stringify(replies[role as keyof typeof replies]) } }],
-    usage: { total_tokens: 42 }
+  const id = 'private-completion-' + role
+  const content = JSON.stringify(replies[role as keyof typeof replies])
+  const usage = { total_tokens: 42 }
+  if (role !== 'worker') return Response.json({ id, choices: [{ message: { content } }], usage })
+  assert.equal(stream, true)
+  assert.equal(stream_options.include_usage, true)
+  const chunks = [
+    { choices: [{ index: 0, delta: { reasoning_content: 'private-deliberation' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage }
+  ]
+  const events = chunks.map((chunk) => 'data: ' + JSON.stringify({ id, ...chunk }) + '\n\n')
+  return new Response(events.join('') + 'data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' }
   })
 }

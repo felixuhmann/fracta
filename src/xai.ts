@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { z } from 'zod'
 import {
   bytesLimit,
@@ -8,7 +9,8 @@ import {
   roleSchema,
   type Files,
   type Job,
-  type Outcome
+  type Outcome,
+  type OutputProgress
 } from './contracts.ts'
 
 const catalog = z.object({
@@ -21,6 +23,7 @@ const catalog = z.object({
   )
 })
 const completion = z.object({
+  id: z.string().optional(),
   choices: z.array(z.unknown()),
   usage: z
     .object({ total_tokens: z.int().nonnegative(), cost_in_usd_ticks: z.int().nonnegative().nullish() })
@@ -36,7 +39,7 @@ async function request(
   path: 'language-models' | 'chat/completions',
   signal: AbortSignal,
   body?: string
-): Promise<unknown> {
+): Promise<Response> {
   const response = await fetch('https://api.x.ai/v1/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -45,12 +48,13 @@ async function request(
     body
   })
   if (!response.ok) throw Error('xAI request failed')
-  return response.json()
+  return response
 }
 
 export async function listModels(key: string): Promise<string[]> {
   try {
-    const { models } = catalog.parse(await request(key, 'language-models', AbortSignal.timeout(10_000)))
+    const response = await request(key, 'language-models', AbortSignal.timeout(10_000))
+    const { models } = catalog.parse(await response.json())
     const text = models.filter(
       (m) => m.input_modalities.includes('text') && m.output_modalities.includes('text')
     )
@@ -96,15 +100,122 @@ function prompt(job: Job, schema: z.ZodType) {
   })
 }
 
+const deltaChoice = z.object({
+  index: z.literal(0).optional(),
+  finish_reason: z.string().nullish(),
+  delta: z.object({
+    content: z.string().nullish(),
+    reasoning_content: z.string().nullish().transform(Boolean),
+    tool_calls: z.array(z.never()).nullish()
+  })
+})
+
+type Billing = z.infer<typeof completion>['usage']
+
+async function readStream(
+  response: Response,
+  signal: AbortSignal,
+  onUsage: (usage: Billing) => void,
+  progress?: OutputProgress
+) {
+  const maxBytes = bytesLimit * 8
+  if (!response.body) throw Error('Missing stream')
+  const stream = response.body
+    .pipeThrough(new TextDecoderStream('utf-8', { fatal: true }), { signal })
+    .pipeThrough(new EventSourceParserStream({ onError: 'terminate', maxBufferSize: maxBytes }))
+  let id: string | undefined
+  let thinking = false
+  let usage: Billing
+  let content = ''
+  let bytes = 0
+  let state: 'receiving' | 'stopped' | 'invalid' = 'receiving'
+  let updates = 0
+  let nextUpdate = 0
+  let timer: NodeJS.Timeout | undefined
+  let pending: Promise<void> | undefined
+  function report() {
+    timer = undefined
+    if (signal.aborted || state === 'invalid') return
+    updates++
+    nextUpdate = performance.now() + 1000 * 2 ** Math.floor(updates / 6)
+    return progress?.({ type: 'progress', bytes })
+  }
+  try {
+    for await (const { data } of stream) {
+      if (data === '[DONE]') {
+        if (state !== 'stopped') throw Error('Incomplete response')
+        return {
+          ...(id && { id }),
+          choices: [{ finish_reason: 'stop', message: { content } }],
+          usage: usage ?? null
+        }
+      }
+      const frame = completion.parse(JSON.parse(data))
+      id ??= frame.id
+      if (frame.usage) {
+        usage = frame.usage
+        onUsage(usage)
+      }
+      signal.throwIfAborted()
+      if (!frame.choices.length && frame.usage) continue
+      const part = deltaChoice.safeParse(frame.choices[0])
+      if (state !== 'receiving' || frame.choices.length !== 1 || !part.success) {
+        state = 'invalid'
+        continue
+      }
+      if (part.data.finish_reason != null) {
+        if (part.data.finish_reason !== 'stop') {
+          state = 'invalid'
+          continue
+        }
+        state = 'stopped'
+      }
+      const fragment = part.data.delta.content
+      if (!fragment) {
+        if (!thinking && !bytes && part.data.delta.reasoning_content) {
+          thinking = true
+          await progress?.({ type: 'thinking' })
+        }
+        continue
+      }
+      bytes += Buffer.byteLength(fragment)
+      if (bytes > maxBytes) {
+        state = 'invalid'
+        continue
+      }
+      content += fragment
+      if (!progress || timer || updates >= 36) continue
+      await pending
+      const delay = nextUpdate - performance.now()
+      if (delay <= 0) await report()
+      else
+        timer = setTimeout(() => {
+          pending = report()?.catch(() => {
+            state = 'invalid'
+          })
+        }, delay)
+    }
+    throw Error('Interrupted response')
+  } finally {
+    clearTimeout(timer)
+    await pending
+  }
+}
+
 export type Recorder = (title: string, field: 'request' | 'response', body: unknown) => Promise<void>
 export async function complete(
   key: string,
   model: string,
   job: Job,
   signal: AbortSignal,
-  record?: Recorder
+  record?: Recorder,
+  progress?: OutputProgress
 ): Promise<Outcome> {
   let usage: Outcome['usage']
+  function account(bill: Billing) {
+    const ticks = bill?.cost_in_usd_ticks
+    usage = { tokens: bill?.total_tokens ?? 0, cost: ticks == null ? null : ticks / 10_000_000_000 }
+  }
   try {
     signal.throwIfAborted()
     const worker = job.role === 'worker' ? workerSchema(job) : undefined
@@ -118,13 +229,15 @@ export async function complete(
       { role: 'user', content }
     ]
     signal.throwIfAborted()
-    const payload = { model, messages }
+    const payload = { model, messages, stream: true, stream_options: { include_usage: true } }
     await record?.(job.title, 'request', payload)
-    const raw = await request(key, 'chat/completions', signal, JSON.stringify(payload))
-    await record?.(job.title, 'response', raw)
+    const response = await request(key, 'chat/completions', signal, JSON.stringify(payload))
+    const raw = response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')
+      ? await readStream(response, signal, account, progress)
+      : await response.json()
     const result = completion.parse(raw)
-    const ticks = result.usage?.cost_in_usd_ticks
-    usage = { tokens: result.usage?.total_tokens ?? 0, cost: ticks == null ? null : ticks / 10_000_000_000 }
+    account(result.usage)
+    await record?.(job.title, 'response', raw)
     signal.throwIfAborted()
     const text = choice.parse(result.choices[0]).message.content
     if (worker) {

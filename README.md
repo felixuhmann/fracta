@@ -32,7 +32,9 @@ Fracta opens a preview of **Mission control**. You can explore the example befor
 - **Database** lists the same tasks. Search the table, select a column heading to sort, filter by status, or group by parent or status. Expand a group to see its tasks. These controls only change the view.
 - **Timeline** shows the most recent run events first.
 
-Select a graph node or table row to inspect the task, review decisions, and verified files. Press Command+K or Ctrl+K to search for a task or file across the current tree.
+Select a graph node or table row and open **Transcript** to follow the current role and elapsed time. When xAI signals that the model is thinking, the transcript shows **Thinking**. Once the reply starts, you can see how many bytes have arrived. That count includes the reply format, so it differs from the final file size. SDK runs identify common tool requests without showing their arguments.
+
+After Fracta validates a reply, the transcript shows the role's explanation or completion report. Private reasoning and unfinished files stay out of the transcript. Open **Details** for verified files. Press Command+K or Ctrl+K to search for a task or file across the current tree.
 
 ## Adjust the limits
 
